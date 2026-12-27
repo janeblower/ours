@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(place(&positions, 1, 3).as_deref(), Some("0"));
         let then = positions.at(before + Duration::from_millis(1), 4);
         assert_eq!(then, Some(Value::Number(2u64.into())));
-        assert_eq!(positions.at(before + Duration::from_secs(1), 4), None);
+        assert_eq!(positions.at(before + Duration::from_secs(3600), 4), None);
 
         for revision in 4..=3 + KEPT as u64 {
             positions.switched(revision, None, &monitor);

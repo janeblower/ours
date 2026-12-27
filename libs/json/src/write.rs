@@ -157,6 +157,15 @@ mod tests {
     }
 
     #[test]
+    fn compact_text_has_no_space_and_reads_back() {
+        let text = r#"{"a":[1,"x\u003c",{}],"b":{"c":null,"d":[]},"e":-1.5e3}"#;
+        let node = parse(text.as_bytes()).unwrap();
+        let mut out = "before ".to_string();
+        write_compact(&mut out, &node.value);
+        assert_eq!(out, format!("before {text}"));
+    }
+
+    #[test]
     fn round_trip() {
         let text = "{\n  \"x\": [\n    \"y\",\n    -1.5e3\n  ]\n}\n";
         let node = parse(text.as_bytes()).unwrap();

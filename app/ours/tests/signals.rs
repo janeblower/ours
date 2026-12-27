@@ -26,7 +26,7 @@ fn sigterm_stops_a_start_that_waits_for_a_rule_set() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let _download = silent.accept().unwrap();
+    let _download = crate::handshake::accept(&silent);
     let status = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()

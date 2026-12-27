@@ -884,21 +884,23 @@ mod tests {
         }
     }
 
-    /// Two devices with a session; the second's peer is where `endpoint` says.
-    fn session(endpoint: SocketAddr) -> (Device, Device) {
+    /// Two devices with a session; the second's peer is where `endpoint` says and may send from
+    /// `allowed`.
+    fn session(endpoint: SocketAddr, allowed: (&str, u8)) -> (Device, Device) {
         let [a, b] = [[1; 32], [2; 32]];
-        let device = |private, peer: [u8; 32], endpoint| {
+        let device = |private, peer: [u8; 32], endpoint, allowed: (&str, u8)| {
             let peer = PeerConfig {
                 public: StaticKeys::new(peer).public,
                 psk: [0; 32],
                 endpoint,
-                allowed_ips: vec![("0.0.0.0".parse().unwrap(), 0)],
+                allowed_ips: vec![(allowed.0.parse().unwrap(), allowed.1)],
                 persistent_keepalive: None,
                 reserved: None,
             };
             Device::new(private, &[peer], Arc::new(Plain), Arc::new(Vanilla)).unwrap()
         };
-        let (one, two) = (device(a, b, Some(endpoint)), device(b, a, None));
+        let one = device(a, b, Some(endpoint), ("0.0.0.0", 0));
+        let two = device(b, a, None, allowed);
         let sent = one.initiate(&one.peers[0], Instant::now(), false);
         let mut initiation = sent.unwrap().pop().unwrap();
         let handled = two.handshake(&mut initiation, Kind::Initiation, 0, endpoint, false);
@@ -913,7 +915,7 @@ mod tests {
     async fn segments_of_any_mtu_are_opened_by_the_peer() {
         for mtu in [1280, 1408, 1412, 1419, 1420] {
             let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let (one, two) = session(receiver.local_addr().unwrap());
+            let (one, two) = session(receiver.local_addr().unwrap(), ("0.0.0.0", 0));
             let nat = Arc::new(Nat::new(Vec::new(), Duration::from_secs(60)));
             let shared = Arc::new(Shared::new("test".into(), Arc::new(one), nat, vec![], mtu));
             let (near, far) = std::os::unix::net::UnixDatagram::pair().unwrap();
@@ -958,6 +960,87 @@ mod tests {
             }
             task.abort();
         }
+    }
+
+    /// What a peer sends reaches the device once, and only from the addresses it is allowed.
+    #[tokio::test]
+    async fn a_peer_sends_once_and_from_its_own_addresses() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let source = socket.local_addr().unwrap();
+        let (one, two) = session(source, ("10.0.0.2", 32));
+        let shared = |device| {
+            let own = vec!["10.0.0.1".parse().unwrap()];
+            let nat = Arc::new(Nat::new(own, Duration::from_secs(60)));
+            Shared::new("test".into(), Arc::new(device), nat, vec![], 1420)
+        };
+        let (one, two) = (shared(one), shared(two));
+        let peer = &one.device.peers[0];
+        let keypair = one.device.sending(peer).unwrap();
+        let sealed = |from: [u8; 4]| {
+            let mut packet = vec![0u8; 28];
+            packet[0] = 0x45;
+            packet[2..4].copy_from_slice(&28u16.to_be_bytes());
+            packet[9] = crate::nat::UDP;
+            packet[12..16].copy_from_slice(&from);
+            packet[16..20].copy_from_slice(&[10, 0, 0, 1]);
+            let mut message = Vec::new();
+            seal_one(&one, peer, &keypair, &mut message, &packet);
+            message
+        };
+        let mut opener = Opener::default();
+        let mut taken = |mut message: Vec<u8>| {
+            let mut coalescer = Coalescer::default();
+            let len = message.len();
+            opener.open(
+                &two,
+                &socket,
+                false,
+                &mut message,
+                len,
+                source,
+                0,
+                &mut coalescer,
+            );
+            coalescer.writes.len()
+        };
+        let own = sealed([10, 0, 0, 2]);
+        assert_eq!(taken(own.clone()), 1);
+        assert_eq!(taken(own), 0, "a replayed message");
+        assert_eq!(taken(sealed([10, 0, 0, 3])), 0, "another peer's address");
+        let mut forged = sealed([10, 0, 0, 2]);
+        *forged.last_mut().unwrap() ^= 1;
+        assert_eq!(taken(forged), 0, "a forged message");
+        assert_eq!(taken(sealed([10, 0, 0, 2])), 1);
+    }
+
+    /// Batches opened out of order are written in the order they came, and their buffers are
+    /// used again.
+    #[tokio::test]
+    async fn the_pipeline_writes_batches_in_order() {
+        let pipeline = Pipeline::new(1);
+        let source = "192.0.2.1:1".parse().unwrap();
+        let mut written = Vec::new();
+        for _ in 0..3 {
+            let mut batches = Vec::new();
+            for len in 0..pipeline.limit {
+                let buffer = pipeline.buffer().await;
+                pipeline.push(buffer, len, source, 0);
+                batches.push(pipeline.pop().await);
+            }
+            let full = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::pin::pin!(pipeline.buffer()).poll(cx).is_pending())
+            });
+            assert!(full.await, "more buffers than the limit");
+            batches.rotate_left(1);
+            for (mut batch, coalescer) in batches {
+                batch.buffer[0] = batch.len as u8;
+                pipeline.complete(batch.seq, batch.buffer, coalescer, |buffer, _| {
+                    written.push(usize::from(buffer[0]))
+                });
+            }
+        }
+        let expected: Vec<usize> = (0..pipeline.limit).collect();
+        assert_eq!(written, expected.repeat(3));
     }
 
     fn runs(sizes: &[usize]) -> Vec<usize> {

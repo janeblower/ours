@@ -206,7 +206,7 @@ async fn serve(tcp: TcpStream, source: SocketAddr, shared: &Shared) -> io::Resul
         Stream::Tcp(tcp),
         &shared.users,
         &shared.seen,
-        shared.clock.unix_seconds(),
+        || shared.clock.unix_seconds(),
     ))
     .await?;
     listen::handshake_done();
@@ -278,7 +278,7 @@ async fn handshake(
     mut stream: Stream,
     users: &Users,
     seen: &Seen,
-    now: u64,
+    now: impl Fn() -> u64,
 ) -> io::Result<Accepted> {
     let mut read = vec![0u8; faketls::HEADER];
     stream.read_exact(&mut read).await?;
@@ -288,6 +288,9 @@ async fn handshake(
     };
     read.resize(faketls::HEADER + length, 0);
     stream.read_exact(&mut read[faketls::HEADER..]).await?;
+    // Read only now: a connection opened ahead of its hello must not lend it its own time, past
+    // which `seen` has let the random go.
+    let now = now();
     // A replayed hello is a prober's: it gets the fallback as any other stranger does.
     let signed = Hello::parse(&read).and_then(|hello| {
         let (secret, user) = users
@@ -388,7 +391,7 @@ mod tests {
         client.write_all(&first).await.unwrap();
 
         let seen = Seen::new();
-        let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, now)
+        let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, || now)
             .await
             .unwrap();
         let Accepted::Mtproto {
@@ -444,7 +447,7 @@ mod tests {
             client.write_all(&hello).await.unwrap();
             client.write_all(&[0x17, 3, 3, 0, 64]).await.unwrap();
             client.write_all(&handshake_bytes).await.unwrap();
-            let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, now)
+            let accepted = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, || now)
                 .await
                 .unwrap();
             let read = match accepted {
@@ -471,11 +474,31 @@ mod tests {
             let (handshake_bytes, ..) = obfs::client(&SECRET, [0xdd; 4], 2);
             client.write_all(&handshake_bytes).await.unwrap();
             let seen = Seen::new();
-            let got = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, checked)
+            let got = handshake(Stream::Boxed(Box::new(server)), &users(), &seen, || checked)
                 .await
                 .unwrap();
             assert_eq!(matches!(got, Accepted::Mtproto { .. }), accepted);
         }
+    }
+
+    /// A hello is judged by the time it comes, not by the time its connection was opened.
+    #[tokio::test]
+    async fn a_connection_opened_ahead_does_not_keep_a_hello_good() {
+        let time = std::cell::Cell::new(1_700_000_000u64);
+        let hello = hello(&SECRET, time.get());
+        let (mut client, server) = tokio::io::duplex(1 << 16);
+        let (users, seen) = (users(), Seen::new());
+        let stream = Stream::Boxed(Box::new(server));
+        let mut accepting = Box::pin(handshake(stream, &users, &seen, || time.get()));
+        client.write_all(&hello[..20]).await.unwrap();
+        let opened = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(accepting.as_mut().poll(cx).is_pending())
+        });
+        assert!(opened.await);
+        time.set(time.get() + 121);
+        client.write_all(&hello[20..]).await.unwrap();
+        drop(client);
+        assert!(matches!(accepting.await.unwrap(), Accepted::Other { .. }));
     }
 
     #[test]

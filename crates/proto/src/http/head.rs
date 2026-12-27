@@ -399,10 +399,32 @@ mod tests {
             parse(b"GET /\r\n\r\n", 0),
             Read::Failed(HeadError::BadRequestLine(_))
         ));
-        assert!(matches!(
-            parse(b"GET / HTTP/1.1 extra\r\n\r\n", 0),
-            Read::Failed(HeadError::BadRequestLine(_))
-        ));
+        for line in [
+            "GET / HTTP/1.1 extra",
+            "GET  HTTP/1.1",
+            " / HTTP/1.1",
+            "GET /\x01 HTTP/1.1",
+            "GET /\t HTTP/1.1",
+            "GET /\x7f HTTP/1.1",
+        ] {
+            assert!(
+                matches!(
+                    parse(format!("{line}\r\n\r\n").as_bytes(), 0),
+                    Read::Failed(HeadError::BadRequestLine(_))
+                ),
+                "{line:?}"
+            );
+        }
+        for version in ["HTTP/1.10", "HTTP/11.1", "HTTP/1", "http/1.1"] {
+            let head = format!("GET / {version}\r\n\r\n");
+            assert!(
+                matches!(
+                    parse(head.as_bytes(), 0),
+                    Read::Failed(HeadError::BadVersion(_))
+                ),
+                "{version}"
+            );
+        }
     }
 
     #[test]
@@ -490,6 +512,14 @@ mod tests {
         assert!(request.has_token("connection", "upgrade"));
         assert!(request.has_token("connection", "x"));
         assert!(!request.has_token("connection", "close"));
+        for fields in [
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Connection: Upgrade\r\nUpgrade: ",
+        ] {
+            let (request, _) = done(format!("GET / HTTP/1.1\r\n{fields}\r\n\r\n").as_bytes());
+            assert!(!request.is_upgrade(), "{fields:?}");
+        }
     }
 
     #[test]

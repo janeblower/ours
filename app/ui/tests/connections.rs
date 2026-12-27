@@ -6,13 +6,15 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use argon2::{Argon2, PasswordHasher};
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
 use base64::Engine;
 use ui::options::{AdminRole, AdminUser};
 
 /// Starts the API on a free loopback port with one admin user; the requests go to `serve`.
 fn start(serve: impl FnOnce(ui::Requests) + Send + 'static) -> String {
-    let hash = Argon2::default()
+    // The least cost there is: under emulation a hash of the default one takes seconds.
+    let cost = Params::new(8, 1, 1, None).unwrap();
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, cost)
         .hash_password_with_salt(b"secret", b"0123456789abcdef")
         .unwrap()
         .to_string();
@@ -21,9 +23,7 @@ fn start(serve: impl FnOnce(ui::Requests) + Send + 'static) -> String {
         password_hash: hash,
         role: AdminRole::Admin,
     }];
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    let address = format!("127.0.0.1:{}", ours_testkit::free_port());
     let (started, listening) = std::sync::mpsc::channel();
     let server = address.clone();
     std::thread::spawn(move || {

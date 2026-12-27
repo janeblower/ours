@@ -214,6 +214,7 @@ async fn take<R: AsyncReadExt + Unpin>(reader: &mut R, count: usize) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::{ERR_BAD_TIMESTAMP, HEADER_SERVER};
     use base64::Engine as _;
 
     fn seal(cipher: &crypto::Cipher, nonce: &mut Nonce, out: &mut Vec<u8>, data: &[u8]) {
@@ -311,6 +312,52 @@ mod tests {
         ours_testkit::hostile_inputs(&plain, |plain| {
             let _ = read(&method, &request(plain));
         });
+    }
+
+    /// What the key alone does not vouch for: the kind and time of a request, the padding of one
+    /// without payload (SIP022 3.1.4), and its salt being new.
+    #[tokio::test]
+    async fn a_sealed_request_is_still_checked() {
+        let password = base64::engine::general_purpose::STANDARD.encode([7; 16]);
+        let method = Method::parse("2022-blake3-aes-128-gcm", &password).unwrap();
+        let salt = [5u8; 16];
+        let replay = ReplayFilter::new();
+        let request = |kind: u8, epoch: u64, tail: &[u8]| {
+            let mut variable = Vec::new();
+            ours_api::Destination::Domain("example.com".into(), 443)
+                .write(Variant::SHADOWSOCKS, &mut variable)
+                .unwrap();
+            variable.extend_from_slice(tail);
+            let length = (variable.len() as u16).to_be_bytes();
+            let fixed = [&[kind][..], &epoch.to_be_bytes(), &length].concat();
+            let cipher = method.stream_cipher(method.client_psk(), &salt);
+            let mut nonce = Nonce::new(cipher.nonce_len());
+            let mut out = salt.to_vec();
+            seal(&cipher, &mut nonce, &mut out, &fixed);
+            seal(&cipher, &mut nonce, &mut out, &variable);
+            out
+        };
+        let now = method.timestamp();
+        for (bytes, expected) in [
+            (
+                request(HEADER_SERVER, now, b"\0\x01\0"),
+                ERR_BAD_HEADER_TYPE,
+            ),
+            (
+                request(HEADER_CLIENT, now - 60, b"\0\x01\0"),
+                ERR_BAD_TIMESTAMP,
+            ),
+            (request(HEADER_CLIENT, now, b"\0\0"), ERR_NO_PADDING),
+            (request(HEADER_CLIENT, now, b"\0\x02\0"), ERR_BAD_PADDING),
+        ] {
+            let read = read_request(&mut &bytes[..], &method, &ReplayFilter::new()).await;
+            assert_eq!(read.err().unwrap().to_string(), expected);
+        }
+        let good = request(HEADER_CLIENT, now, b"\0\0early");
+        let read = read_request(&mut &good[..], &method, &replay).await;
+        assert_eq!(read.unwrap().payload, b"early");
+        let again = read_request(&mut &good[..], &method, &replay).await;
+        assert_eq!(again.err().unwrap().to_string(), ERR_SALT_REUSED);
     }
 
     /// Only a request sealed under the key leaves its salt with the filter: one that does not

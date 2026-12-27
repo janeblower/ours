@@ -16,6 +16,8 @@
 | Замеры и матрица совместимости ядер | `janeblower/benchlab` | [benchmarks](testing/benchmarks.md) |
 | Зависимости: уязвимости (RustSec), лицензии, дубликаты, источники | `deny.toml`, `cargo deny check` | [ниже](#зависимости) |
 | Фаззинг | крейт `fuzz/` рядом с проверяемым кодом | [Библиотеки](libs/README.md), [dns](modules/dns.md), [mux](modules/mux.md) |
+| Доказательства окон от повторов (Lean 4) | `formal/lean/` | [lean](testing/lean.md) |
+| Модели порядка событий (TLA+) | `formal/tla/` | [tla](testing/tla.md) |
 | CI | `.github/workflows/ci.yml` | [ниже](#ci) |
 
 ## Окружение
@@ -113,6 +115,11 @@ Pull request и push в `master` не фаззят: короткий прого�
 `.github/workflows/coverage.yml` измеряет покрытие строк тестами `cargo test --workspace` через
 `cargo llvm-cov` на push в `master`, который меняет код, и вручную. Процент попадает в `coverage.json` ветки
 `badges`, из него рисуется значок в README. Фаззинг, сценарии netns и E2E не учитываются, порога нет.
+
+Тот же workflow считает функции с unsafe-кодом (`tests/unsafe_functions.py`) и пишет результат в `unsafe.json`
+той же ветки. Функция учитывается, если объявлена `unsafe` или содержит блок `unsafe`. Берётся только
+собственный код бинарника: без тестов, целей фаззинга, примеров и build-скриптов, без `app/allocs` и
+`crates/testkit` и без зависимостей, в которых есть свой unsafe-код.
 
 `binary size` (`tests/size.py`) запускается на pull request'ах и вручную. Задание собирает профили full и router
 и падает, если какой-то больше записанного в `tests/size.toml` сверх 3 % (full) или 2 % (router), но не менее

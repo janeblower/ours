@@ -21,3 +21,23 @@ impl Retry {
         tokio::time::sleep(self.delay).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A socket that fails for good, out of descriptors say, must not be retried in a busy loop.
+    #[tokio::test(start_paused = true)]
+    async fn repeated_failures_wait_longer_up_to_a_second() {
+        let mut retry = Retry::default();
+        let mut waited = Vec::new();
+        for _ in 0..10 {
+            let start = tokio::time::Instant::now();
+            retry
+                .failed("test", "accept", io::ErrorKind::Other.into())
+                .await;
+            waited.push(start.elapsed().as_millis());
+        }
+        assert_eq!(waited, [5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000]);
+    }
+}

@@ -668,4 +668,112 @@ mod tests {
             expected.len()
         );
     }
+
+    /// A ServerHello, of TLS 1.3 or without the extension that says so.
+    fn server_hello(random: &[u8; RANDOM], tls13: bool) -> Vec<u8> {
+        let mut body = vec![2, 0, 0, 0, 3, 3];
+        body.extend_from_slice(random);
+        body.push(0);
+        body.extend_from_slice(&[0x13, 0x01, 0]);
+        if tls13 {
+            body.extend_from_slice(&[0, 6, 0, 43, 0, 2, 3, 4]);
+        }
+        body[3] = body.len() as u8 - 4;
+        [&[HANDSHAKE, 3, 3, 0, body.len() as u8][..], &body].concat()
+    }
+
+    /// The handshake proves the server knows the password: its records come to the TLS above as
+    /// the real server sent them, a forged one ends the connection, and none at all, which is
+    /// what a server that only relays gives, leaves a TLS 1.3 handshake unauthorized.
+    #[tokio::test]
+    async fn a_handshake_is_authorized_by_its_signed_records() {
+        let random = [3; RANDOM];
+        let hello = server_hello(&random, true);
+        let sent = [payload(300), payload(40)];
+        let (mut signed, mut plain) = (hello.clone(), hello.clone());
+        let mut chain = hmac("pw");
+        chain.update(&random);
+        for data in &sent {
+            let mut masked = data.clone();
+            xor(&mut masked, &kdf("pw", &random));
+            chain.update(&masked);
+            let length = (HMAC + data.len()) as u16;
+            signed.extend_from_slice(&[APPLICATION_DATA, 3, 3]);
+            signed.extend_from_slice(&length.to_be_bytes());
+            signed.extend_from_slice(&sum::<HMAC>(&chain));
+            signed.extend_from_slice(&masked);
+            plain.extend_from_slice(&[APPLICATION_DATA, 3, 3]);
+            plain.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            plain.extend_from_slice(data);
+        }
+        let mut forged = signed.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        let short = [APPLICATION_DATA, 3, 3, 0, 2, 1, 2];
+        let relayed = [&hello[..], &short].concat();
+        let (mixed, mixed_plain) = (
+            [&signed[..], &short].concat(),
+            [&plain[..], &short].concat(),
+        );
+        for (case, wire, password, expected) in [
+            ("signed", &signed, "pw", Some((plain.clone(), true))),
+            ("forged", &forged, "pw", None),
+            ("another password", &signed, "guess", None),
+            ("no records", &hello, "pw", Some((hello.clone(), false))),
+            ("unsigned", &relayed, "pw", Some((relayed.clone(), false))),
+            ("unsigned last", &mixed, "pw", Some((mixed_plain, false))),
+            (
+                "TLS 1.2",
+                &server_hello(&random, false),
+                "pw",
+                Some((server_hello(&random, false), true)),
+            ),
+        ] {
+            let mut stream = HandshakeStream::new(&wire[..], password);
+            let mut read = Vec::new();
+            let result = stream.read_to_end(&mut read).await;
+            assert_eq!(result.is_ok(), expected.is_some(), "{case}: {result:?}");
+            if let Some((expected, authorized)) = expected {
+                assert!(
+                    read == expected,
+                    "{case}: the TLS above reads other records"
+                );
+                let done = stream.finish();
+                assert_eq!(done.authorized, authorized, "{case}");
+                assert_eq!(done.server_random, Some(random), "{case}");
+            }
+        }
+    }
+
+    /// A record changed, dropped or repeated on the way ends the stream after those before it,
+    /// with an alert to the peer.
+    #[tokio::test]
+    async fn a_broken_chain_ends_the_stream() {
+        let random = [5; RANDOM];
+        let (mut add, _) = chains("pw", &random, true);
+        let records: Vec<Vec<u8>> = [&b"one"[..], b"two", b"three"]
+            .iter()
+            .map(|data| [&sign(data, &mut add)[..], data].concat())
+            .collect();
+        let mut changed = records[1].clone();
+        *changed.last_mut().unwrap() ^= 1;
+        for (case, wire) in [
+            ("changed", [&records[0][..], &changed, &records[2]].concat()),
+            ("dropped", [&records[0][..], &records[2]].concat()),
+            (
+                "repeated",
+                [&records[0][..], &records[0], &records[1]].concat(),
+            ),
+        ] {
+            let (add, verify) = chains("pw", &random, false);
+            let pipe = Pipe::new(usize::MAX, true, wire, usize::MAX);
+            let mut stream = VerifiedStream::new(pipe, Vec::new(), Vec::new(), add, verify, None);
+            let mut read = Vec::new();
+            let error = stream.read_to_end(&mut read).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{case}");
+            assert_eq!(read, b"one", "{case}");
+            let _ = stream.flush().await;
+            let alert = &stream.io.written;
+            assert_eq!((alert.len(), alert[0]), (31, ALERT), "{case}");
+        }
+    }
 }

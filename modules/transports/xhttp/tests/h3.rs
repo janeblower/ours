@@ -224,6 +224,42 @@ async fn every_mode_over_http3() {
     }
 }
 
+/// A peer may announce a frame of up to 62 bits. The low half of this length is zero, which a
+/// 32-bit `usize` would make a frame that never moves on, and its thread with it.
+#[test]
+fn a_frame_of_4_gib_does_not_stop_the_server() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let options = Config {
+                path: "/h3".into(),
+                mode: "stream-one".into(),
+                ..Default::default()
+            };
+            let any = "127.0.0.1:1".parse().unwrap();
+            let server = Arc::new(Server::new(&options, &setup(true, any)).unwrap());
+            let own = quic_server(server);
+            let dial = Direct { own }.quic(None, &["h3"]).unwrap();
+            let peer = dial().await.unwrap();
+            let (mut send, _receive) = peer.connection.open_bi().await.unwrap();
+            // A frame of a reserved type, its length in eight bytes, and the start of it.
+            send.write_all(&[0x21, 0xc0, 0, 0, 1, 0, 0, 0, 0, b'x'])
+                .await
+                .unwrap();
+            let client = Client::new(&options, &setup(true, own)).unwrap();
+            round_trip(&client, own, "after the frame").await;
+        });
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the server answers nobody after the frame");
+}
+
 #[tokio::test]
 async fn downloads_come_from_the_download_server() {
     let tcp = Config {

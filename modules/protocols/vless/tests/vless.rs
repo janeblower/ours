@@ -738,6 +738,88 @@ async fn tcp_gets_through_in_memory() {
     assert!(rest.is_empty());
 }
 
+/// Requests a server must not route, each on a connection of its own, which then ends; and one
+/// that names no packet address in time.
+#[tokio::test(start_paused = true)]
+async fn requests_that_are_not_a_users_are_refused() {
+    use ours_mod_vless::protocol::{COMMAND_TCP, COMMAND_UDP, Request, parse_uuid, write_request};
+    const VISION_UUID: &str = "6f1e5c2e-9a6e-4d1f-9a1b-1c2d3e4f5a6b";
+    const VISION: &str = "xtls-rprx-vision";
+    let options = native(&format!(
+        r#"{{"inbounds": {{"in": {{"vless": {{"listen": "127.0.0.1:0", "users": [{{"name": "alice", "uuid": "{UUID}"}},
+            {{"name": "bob", "uuid": "{VISION_UUID}", "flow": "{VISION}"}}]}}}}}},
+            "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+    ));
+    let inbound =
+        registry_inbound("in", &options.inbounds[0].1, &ours_api::Services::default()).unwrap();
+    let mut served = ours_testkit::serve(inbound);
+    let source: SocketAddr = "192.0.2.1:1234".parse().unwrap();
+    let request = |uuid: &str, command: u8, host: &str, flow: &str| {
+        let mut request = Vec::new();
+        write_request(
+            &Request {
+                uuid: parse_uuid(uuid),
+                command,
+                destination: Some(Destination::Domain(host.into(), 443)),
+                flow: flow.into(),
+            },
+            &mut request,
+        )
+        .unwrap();
+        request.extend_from_slice(b"hello");
+        request
+    };
+    let good = request(UUID, COMMAND_TCP, "good.test", "");
+    let mut version = good.clone();
+    version[0] = 1;
+    let packets = request(UUID, COMMAND_UDP, "sp.packet-addr.v2fly.arpa", "");
+    for (case, bytes) in [
+        (
+            "no user's UUID",
+            request("someone", COMMAND_TCP, "a.test", ""),
+        ),
+        (
+            "a flow the user has not",
+            request(UUID, COMMAND_TCP, "a.test", VISION),
+        ),
+        (
+            "no flow where one is due",
+            request(VISION_UUID, COMMAND_TCP, "a.test", ""),
+        ),
+        (
+            "Vision without TLS",
+            request(VISION_UUID, COMMAND_TCP, "a.test", VISION),
+        ),
+        (
+            "Vision for UDP",
+            request(VISION_UUID, COMMAND_UDP, "a.test", VISION),
+        ),
+        ("an unknown command", request(UUID, 9, "a.test", "")),
+        ("another version", version),
+        (
+            "no packet to name the address",
+            packets[..packets.len() - 5].to_vec(),
+        ),
+    ] {
+        let mut client = served.connect(source).unwrap();
+        client.write_all(&bytes).await.unwrap();
+        let mut answer = Vec::new();
+        let ended = client.read_to_end(&mut answer);
+        tokio::time::timeout(Duration::from_secs(3600), ended)
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the connection is kept"))
+            .unwrap();
+    }
+    let mut client = served.connect(source).unwrap();
+    client.write_all(&good).await.unwrap();
+    let (_, metadata) = served.routed_stream().await;
+    assert_eq!(
+        metadata.destination,
+        Destination::Domain("good.test".into(), 443),
+        "a refused request was routed"
+    );
+}
+
 /// Each case over a socket; plain VLESS is the in-memory test above.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tcp_gets_through() {
@@ -772,9 +854,9 @@ async fn a_half_closed_connection_carries_on() {
     }
 }
 
-/// TLS 1.3 inside: Vision goes direct both ways, and the data still arrives whole.
+/// TLS 1.3 inside, for which Vision goes direct: the data arrives whole both ways.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tls_inside_goes_direct() {
+async fn tls_inside_gets_through() {
     let target = tls_echo_server().await;
     let store = ours_mod_tls::CertificateOptions {
         store: "none".to_string(),

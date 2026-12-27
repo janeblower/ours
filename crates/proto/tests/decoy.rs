@@ -229,6 +229,86 @@ async fn an_end_is_answered_only_after_bytes() {
     }
 }
 
+/// Whatever is left of a body the client still sends is skipped, not read as the next request.
+#[tokio::test]
+async fn a_body_that_comes_in_parts_is_skipped() {
+    let mut client = serve(
+        b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9000\r\n\r\nabc",
+        "",
+    );
+    assert!(head(&mut client).await.starts_with("HTTP/1.1 200 OK\r\n"));
+    client.write_all(&[b'\n'; 5000]).await.unwrap();
+    client.write_all(&[b'\n'; 3997]).await.unwrap();
+    client.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+    let next = until_end(&mut client).await.unwrap();
+    assert!(next.starts_with("HTTP/1.0 200 OK\r\n"), "{next}");
+}
+
+/// The limits golang.org/x/net/http2's server announces by default.
+#[tokio::test]
+async fn h2_announces_the_settings_of_gos_server() {
+    let mut client = serve(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "h2");
+    let mut header = [0u8; 9];
+    client.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[3], 4, "SETTINGS first");
+    let mut settings = vec![0u8; usize::from(header[2])];
+    client.read_exact(&mut settings).await.unwrap();
+    let value = |id: u8| {
+        let entry = settings.chunks(6).find(|entry| entry[..2] == [0, id])?;
+        Some(u32::from_be_bytes(entry[2..].try_into().unwrap()))
+    };
+    assert_eq!(
+        [3, 4, 5, 6].map(value),
+        [
+            Some(250),
+            Some(1 << 20),
+            Some(1 << 20),
+            Some((1 << 20) + 320)
+        ],
+        "streams, window, frame and header list"
+    );
+}
+
+#[test]
+fn a_site_of_its_own_or_loopback_needs_no_decoy() {
+    use ours_tls_options::InboundTLSOptions;
+    let (public, loopback) = (
+        "[::]:443".parse().unwrap(),
+        "[::ffff:127.0.0.1]:443".parse().unwrap(),
+    );
+    let plain = InboundTLSOptions::default();
+    let reality = InboundTLSOptions {
+        reality: Some(Default::default()),
+        ..Default::default()
+    };
+    for (tls, fallbacks, answers) in [
+        (&plain, false, true),
+        (&plain, true, false),
+        (&reality, false, false),
+        (&reality, true, false),
+    ] {
+        let case = format!("REALITY {}, fallbacks {fallbacks}", tls.reality.is_some());
+        assert_eq!(decoy::exposed(public, tls, fallbacks), answers, "{case}");
+        assert!(!decoy::exposed(loopback, tls, fallbacks), "{case}");
+        let mut offered = tls.clone();
+        decoy::offer_alpn(&mut offered, fallbacks);
+        let expected: &[&str] = if answers { &["h2", "http/1.1"] } else { &[] };
+        assert_eq!(offered.alpn.0, expected, "{case}");
+    }
+    let mut named = InboundTLSOptions::default();
+    named.alpn.0 = vec!["h3".to_string()];
+    decoy::offer_alpn(&mut named, false);
+    assert_eq!(named.alpn.0, ["h3"], "the options name a protocol");
+    for (kind, tls, enforced) in [
+        (Some("grpc"), &plain, true),
+        (Some("grpc"), &reality, false),
+        (Some("ws"), &plain, false),
+        (None, &plain, false),
+    ] {
+        assert_eq!(decoy::enforces_alpn(kind, tls), enforced, "{kind:?}");
+    }
+}
+
 #[tokio::test]
 async fn h2_gets_caddys_empty_answer() {
     let client = serve(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "h2");

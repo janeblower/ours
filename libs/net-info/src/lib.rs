@@ -458,6 +458,7 @@ mod tests {
             interface_type("ppp0", &base.join("missing")),
             InterfaceKind::Cellular
         );
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

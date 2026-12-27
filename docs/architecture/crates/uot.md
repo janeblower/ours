@@ -27,5 +27,5 @@ Depends on `ours-api`, `ours-bufpool`, `ours-wire`, `tokio`.
 
 ## Tests
 
-No unit tests; fuzz targets in `fuzz/` (`packets`, `roundtrip`); the rest is checked by the tests of
-the modules that use it.
+Unit tests in `src/`: the framing byte by byte; fuzz targets in `fuzz/` (`packets`, `roundtrip`); the
+rest is checked by the tests of the modules that use it.

@@ -66,6 +66,74 @@ class Layers(unittest.TestCase):
         self.assertTrue(layers.check_config_readers(
             metadata(*readers, crate("ours-new", "ours-config")), members, ROOT))
 
+    def test_mux_features(self):
+        def workspace(h2=("ours-h2", None, True), mux=None, binary=None, more=()):
+            own = {name: [] for name in layers.MUX_FEATURES.values()} | {"h2mux": ["dep:ours-h2"]}
+            own["default"] = sorted(own)
+            features = {name: ["dep:ours-mod-mux", f"ours-mod-mux/{part}"]
+                        for name, part in layers.MUX_FEATURES.items()}
+            return metadata(package("ours-mod-mux", h2, features=own | (mux or {})),
+                            package("ours", ("ours-mod-mux", None, True), features=features | (binary or {})),
+                            package("ours-mod-a", ("ours-mod-mux", "dev", False)), *more)
+
+        self.assertEqual(layers.check_mux_features(workspace()), [])
+        for broken in ({"more": [crate("ours-mod-b", "ours-mod-mux")]}, {"binary": {"mux-smux": []}},
+                       {"h2": ("ours-h2", None, False)}, {"h2": ("ours-h2", "dev", False)},
+                       {"mux": {"smux": ["dep:ours-h2"]}}, {"mux": {"default": ["smux"]}}):
+            with self.subTest(broken=broken):
+                self.assertEqual(len(layers.check_mux_features(workspace(**broken))),
+                                 2 if "binary" in broken else 1)
+
+    def test_cache_features(self):
+        def workspace(cache=("ours-mod-cache/persistence", "ours-mod-subscriptions/cache"), more=()):
+            return metadata(package("ours", ("ours-mod-cache", None, True), features={"cache": cache}),
+                            package("ours-mod-a", ("ours-mod-cache", "dev", False)), *more)
+
+        self.assertEqual(layers.check_cache_features(workspace()), [])
+        for broken in ({"more": [crate("ours-mod-b", "ours-mod-cache")]},
+                       {"more": [package("ours-mod-b", features={"x": ["ours-mod-cache?/persistence"]})]},
+                       {"cache": ("ours-mod-cache/persistence",)}):
+            with self.subTest(broken=broken):
+                self.assertEqual(len(layers.check_cache_features(workspace(**broken))), 1)
+
+    def test_transport_features(self):
+        def workspace(quic=True, proto=None):
+            features = {"h2": ["dep:ours-h2", "dep:ours-transport-api"], "carrier": ["dep:ours-transport-api"],
+                        "decoy": ["dep:ours-h2"]}
+            return metadata(
+                package("ours-transport-api", ("ours-quic", None, quic), features={"quic": ["dep:ours-quic"]}),
+                package("ours-proto", ("ours-transport-api", None, True), ("ours-h2", None, True),
+                        features=features | (proto or {})))
+
+        self.assertEqual(layers.check_transport_features(workspace()), [])
+        for broken in ({"quic": False}, {"proto": {"http-server": ["dep:ours-h2"]}},
+                       {"proto": {"decoy": ["dep:ours-transport-api"]}}):
+            with self.subTest(broken=broken):
+                self.assertEqual(len(layers.check_transport_features(workspace(**broken))), 1)
+
+    def test_address_codecs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, name in layers.ADDRESS_CODEC_EXCEPTIONS:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(f"fn {name}() {{}}\n")
+            (root / "crates/api/src").mkdir(parents=True)
+            (root / "crates/api/src/session.rs").write_text("pub fn read_address() {}\n")
+            module = root / "modules/protocols/hysteria2/src/protocol.rs"
+            module.write_text("fn read_addresses() { read_address() }\n")
+            self.assertEqual(layers.check_address_codecs(root), [])
+            module.write_text("pub(crate) fn read_address<R>() {}\n")
+            self.assertEqual(len(layers.check_address_codecs(root)), 1)
+            module.write_text("")
+            (root / next(iter(layers.ADDRESS_CODEC_EXCEPTIONS))[0]).write_text("")
+            self.assertEqual(len(layers.check_address_codecs(root)), 1, "a stale exception")
+
+    def test_every_rule_is_run_and_tested(self):
+        rules = {name for name in vars(layers) if name.startswith("check_")}
+        run = set(layers.main.__code__.co_names) & rules
+        tested = {f"check_{name.removeprefix('test_')}" for name in vars(Layers)} & rules
+        self.assertEqual((run, tested), (rules, rules))
+
     def test_quinn_behind_quic(self):
         self.assertEqual(layers.check_quinn_behind_quic(metadata(crate("ours-quic", "quinn"))), [])
         self.assertTrue(layers.check_quinn_behind_quic(metadata(crate("ours-mod-a", "quinn"))))

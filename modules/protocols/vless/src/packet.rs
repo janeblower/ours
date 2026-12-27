@@ -543,6 +543,45 @@ mod tests {
         );
     }
 
+    /// The server serves the one session it opened: packets of another are dropped, its END
+    /// ends the flow, and a second session or one of TCP is an error.
+    #[test]
+    fn an_xudp_server_keeps_to_its_session() {
+        let frame = |session: u8, status: u8, network: u8, payload: u8| {
+            let address = [0, 53, 1, 1, 1, 1, 1];
+            let mut frame = vec![0, 12, 0, session, status, OPTION_DATA, network];
+            frame.extend_from_slice(&address);
+            frame.extend_from_slice(&[0, 1, payload]);
+            frame
+        };
+        let serve = |frames: &[Vec<u8>]| {
+            let mut server = stream(Encoding::XudpServer, "0.0.0.0:0");
+            server.input = PacketInput::new(frames.concat());
+            let mut read = Vec::new();
+            loop {
+                match server.parse() {
+                    Ok(Some((packet, _))) => read.push(packet[0]),
+                    Ok(None) => return (read, None),
+                    Err(error) => return (read, Some(error.to_string())),
+                }
+            }
+        };
+        let new = frame(3, STATUS_NEW, NETWORK_UDP, 1);
+        let keep = |session, payload| frame(session, STATUS_KEEP, NETWORK_UDP, payload);
+        let end = |session| vec![0, 4, 0, session, STATUS_END, 0];
+        let frames = [new.clone(), keep(4, 2), keep(3, 3), end(4), keep(3, 4)];
+        assert_eq!(serve(&frames), (vec![1, 3, 4], None));
+        let (read, error) = serve(&[new.clone(), end(3), keep(3, 2)]);
+        assert_eq!((read, error.is_some()), (vec![1], true));
+        for refused in [
+            frame(4, STATUS_NEW, NETWORK_UDP, 2),
+            frame(3, STATUS_NEW, NETWORK_TCP, 2),
+        ] {
+            let (read, error) = serve(&[new.clone(), refused, keep(3, 3)]);
+            assert_eq!((read, error.is_some()), (vec![1], true));
+        }
+    }
+
     #[test]
     fn plain_packets_go_after_their_length() {
         let mut client = stream(Encoding::Plain, "1.1.1.1:53");

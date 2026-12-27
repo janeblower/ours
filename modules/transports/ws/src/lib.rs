@@ -79,9 +79,13 @@ impl Client {
 
     /// The first payload split into what rides in the handshake and what follows it. With
     /// `early_data_header_name` the handshake part goes in that header; otherwise it is appended
-    /// to the request path, which is why the split point is the same either way.
+    /// to the request path, as much of it as [`MAX_TARGET`] leaves room for in base64.
     fn split_early<'e>(&self, early: &'e [u8]) -> (&'e [u8], &'e [u8]) {
-        let limit = self.options.max_early_data as usize;
+        let mut limit = self.options.max_early_data as usize;
+        if self.options.early_data_header_name.is_empty() {
+            let path = http1::escape_path(&self.options.path).len();
+            limit = limit.min(MAX_TARGET.saturating_sub(path) / 4 * 3);
+        }
         if early.len() > limit {
             early.split_at(limit)
         } else {

@@ -235,17 +235,16 @@ impl Session {
         let state = Arc::new(StreamState::new(id));
         lock(&self.inner.streams).insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
+        // Made before the wait: whichever way the open is given up, its drop returns the slot.
+        let stream = Stream::new(Arc::clone(&self.inner), state);
         let sent = match self.inner.outbox.push(control(SYN, id)) {
             Some(number) => self.inner.outbox.written(number).await,
             None => false,
         };
         if !sent {
-            // Nothing of this stream reached the peer, so its slot goes back.
-            lock(&self.inner.streams).remove(&id);
-            self.inner.num_streams.fetch_sub(1, Ordering::SeqCst);
             return Err(self.inner.closed_error());
         }
-        Ok(Stream::new(Arc::clone(&self.inner), state))
+        Ok(stream)
     }
 
     /// Waits for the next stream the peer opens. The receiver stays in the session, so an accept
@@ -310,7 +309,7 @@ impl Shared {
         tracing::debug!("{message}");
         let streams: Vec<Arc<StreamState>> = lock(&self.streams).values().cloned().collect();
         for stream in streams {
-            stream.fin();
+            stream.wake();
         }
         self.outbox.close();
         self.bucket_notify.notify_waiters();
@@ -388,7 +387,18 @@ async fn read_loop<R: AsyncRead + Unpin>(
             ready.await;
         }
         let mut header = [0u8; HEADER];
-        if let Err(error) = reader.read_exact(&mut header).await {
+        let read = match reader.read(&mut header).await {
+            // Only an end between two frames ends the streams too; any other cuts them off.
+            Ok(0) => {
+                lock(&shared.streams)
+                    .values()
+                    .for_each(|stream| stream.fin());
+                Err(io::ErrorKind::UnexpectedEof.into())
+            }
+            Ok(read) => reader.read_exact(&mut header[read..]).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = read {
             shared.close_with(error.kind(), &format!("smux: read: {error}"));
             return;
         }
@@ -581,9 +591,11 @@ impl ReadPieces for Stream {
             self.shared.return_tokens(piece.len());
             return Some(Poll::Ready(Ok(piece)));
         }
-        if self.state.remote_fin.load(Ordering::SeqCst) || self.shared.closed.load(Ordering::SeqCst)
-        {
+        if self.state.remote_fin.load(Ordering::SeqCst) {
             return Some(Poll::Ready(Ok(Bytes::new())));
+        }
+        if self.shared.closed.load(Ordering::SeqCst) {
+            return Some(Poll::Ready(Err(self.shared.closed_error())));
         }
         data.waker = Some(cx.waker().clone());
         Some(Poll::Pending)
@@ -637,9 +649,11 @@ impl AsyncRead for Stream {
             this.shared.return_tokens(taken);
             return Poll::Ready(Ok(()));
         }
-        if this.state.remote_fin.load(Ordering::SeqCst) || this.shared.closed.load(Ordering::SeqCst)
-        {
+        if this.state.remote_fin.load(Ordering::SeqCst) {
             return Poll::Ready(Ok(()));
+        }
+        if this.shared.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(this.shared.closed_error()));
         }
         data.waker = Some(waker);
         Poll::Pending
@@ -803,6 +817,40 @@ mod tests {
         }
     }
 
+    /// What streams leave unread stops the connection at the session's buffer, and reading it
+    /// lets the rest come.
+    #[tokio::test(start_paused = true)]
+    async fn unread_data_stops_the_connection_at_the_buffer() {
+        const FRAME: usize = 1000;
+        const BUFFER: usize = 16 * FRAME;
+        let config = Config {
+            max_receive_buffer: BUFFER,
+            ..Config::default()
+        };
+        let (mut peer, conn) = tokio::io::duplex(64);
+        let session = Session::server(conn, config).unwrap();
+        peer.write_all(&encode_frame(SYN, 1, b"")).await.unwrap();
+        let mut stream = session.accept().await.unwrap();
+        let writing = ours_api::task::spawn(async move {
+            for index in 0..100u8 {
+                let frame = encode_frame(PSH, 1, &[index; FRAME]);
+                peer.write_all(&frame).await.unwrap();
+            }
+            peer
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let held: usize = lock(&stream.state.data).queue.iter().map(Bytes::len).sum();
+        assert_eq!(held, BUFFER);
+        let mut data = vec![0; 100 * FRAME];
+        stream.read_exact(&mut data).await.unwrap();
+        assert!(
+            data.iter()
+                .enumerate()
+                .all(|(at, &byte)| byte == (at / FRAME) as u8)
+        );
+        writing.await.unwrap();
+    }
+
     #[test]
     fn config_rejects_out_of_range() {
         let config = Config {
@@ -828,6 +876,17 @@ mod tests {
             "an open whose SYN never left kept its slot"
         );
         session.close();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_given_up_returns_the_stream_slot() {
+        // The pipe takes less than a SYN and nobody reads it.
+        let (_peer, conn) = tokio::io::duplex(1);
+        let session = Session::client(conn, Config::default()).unwrap();
+        let open = tokio::time::timeout(Duration::from_secs(1), session.open()).await;
+        assert!(open.is_err(), "the SYN did not wait for the connection");
+        assert_eq!(session.num_streams(), 0);
+        assert!(lock(&session.inner.streams).is_empty());
     }
 
     #[tokio::test]

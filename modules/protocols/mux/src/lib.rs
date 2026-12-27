@@ -47,7 +47,7 @@ const MAX_STREAMS: usize = 1024;
 /// Spawns a task of a session. A server's reads frames anyone may send: a panic there runs
 /// `close` and ends the session, not the process. A client's session waits in a pool, which
 /// would keep one whose task died: there a panic stays the process's.
-#[cfg(any(feature = "smux", feature = "yamux"))]
+#[cfg(any(feature = "smux", feature = "yamux", feature = "h2mux"))]
 fn spawn_session(
     client: bool,
     task: impl std::future::Future<Output = ()> + Send + 'static,
@@ -200,7 +200,7 @@ mod session_failure_tests {
     }
 
     /// A panic in the session of a server is the connection's, and closes the session.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_panic_reading_a_server_session_closes_it_alone() {
         let isolated = Arc::new(std::sync::Mutex::new(None));
         let (writer, _peer) = duplex(64);
@@ -227,5 +227,17 @@ mod session_failure_tests {
         .await
         .expect("yamux: the session closes");
         assert_eq!(*isolated.lock().unwrap(), Some(true), "yamux");
+
+        let isolated = Arc::new(std::sync::Mutex::new(None));
+        let (writer, _peer) = duplex(64);
+        let h2mux = h2mux::Session::server(join(Panics(Arc::clone(&isolated)), writer));
+        timeout(Duration::from_secs(1), async {
+            while !h2mux.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("h2mux: the session closes");
+        assert_eq!(*isolated.lock().unwrap(), Some(true), "h2mux");
     }
 }

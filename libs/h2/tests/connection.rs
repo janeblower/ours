@@ -4,7 +4,7 @@ use ours_h2::{Config, Error, Fields, Reason, Stream, client, server};
 use std::future::{Future, poll_fn};
 use std::task::Poll;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
 use tokio::net::{TcpListener, TcpStream};
 
 trait Io: ours_h2::Io + Send {}
@@ -397,16 +397,40 @@ async fn a_done_server_reads_on_until_the_peer_closes() {
         .await
         .expect("frames after the server's end are read");
     c.shutdown().await.unwrap();
-    tokio::time::timeout(Duration::from_millis(500), server)
+    tokio::time::timeout(Duration::from_secs(5), server)
         .await
         .expect("the server ends once the peer closes")
         .unwrap();
+}
 
-    let (_c, server) = served_and_shut().await;
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("a peer that never closes is waited for a while only")
-        .unwrap();
+#[tokio::test(start_paused = true)]
+async fn a_done_server_waits_for_the_peer_to_close_a_while_only() {
+    for closes in [true, false] {
+        let (mut c, s) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move {
+            let mut connection = server::handshake(s, Config::default());
+            let (_, stream) = connection.accept().await.unwrap().unwrap();
+            drop(stream);
+            connection.graceful_shutdown();
+            assert!(connection.accept().await.is_none());
+        });
+        let mut out = frame::PREFACE.to_vec();
+        put_frame(&mut out, frame::SETTINGS, 0, 0, &[]);
+        put_frame(
+            &mut out,
+            frame::HEADERS,
+            frame::END_HEADERS,
+            1,
+            &request_block("/", &[]),
+        );
+        c.write_all(&out).await.unwrap();
+        c.read_to_end(&mut Vec::new()).await.unwrap();
+        let start = tokio::time::Instant::now();
+        let held = (!closes).then_some(c);
+        server.await.unwrap();
+        assert_eq!(start.elapsed().as_secs(), u64::from(!closes));
+        drop(held);
+    }
 }
 
 #[tokio::test]
@@ -473,7 +497,11 @@ fn request_block(path: &str, extra: &[(&str, &str)]) -> Vec<u8> {
 /// A client of raw frames to our server, which holds every stream it accepts except those
 /// for `/drop`, which it drops at once.
 async fn raw_client() -> TcpStream {
-    let (mut c, s) = tcp_pair().await;
+    let (c, s) = tcp_pair().await;
+    raw_client_over(c, s).await
+}
+
+async fn raw_client_over<C: AsyncWrite + Unpin>(mut c: C, s: impl Io + 'static) -> C {
     tokio::spawn(async move {
         let mut connection = server::handshake(s, Config::default());
         let mut held = Vec::new();
@@ -494,7 +522,7 @@ async fn raw_client() -> TcpStream {
 /// Reads frames until one is `kind` on `stream` with the error code `code` (or any frame of
 /// `kind` when `code` is `None`), and returns the frames read before it.
 async fn read_until(
-    c: &mut TcpStream,
+    c: &mut (impl AsyncRead + Unpin),
     kind: u8,
     stream: u32,
     code: Option<Reason>,
@@ -646,6 +674,162 @@ async fn protocol_violations_get_the_errors_rfc_9113_asks_for() {
             "{case}: GOAWAY before the expected frame"
         );
     }
+}
+
+/// What costs a peer little and a server much, and what oversteps a window, ends the stream or
+/// the connection with the error of RFC 9113 (sections 4.2, 5.4, 6.4, 6.6, 6.9, 6.10 and 10.5).
+#[tokio::test]
+async fn abuse_and_overrun_windows_are_cut_off() {
+    let headers = |out: &mut Vec<u8>, flags: u8, stream: u32| {
+        put_frame(out, frame::HEADERS, flags, stream, &request_block("/", &[]));
+    };
+    let repeated = |count: u32, put: &dyn Fn(&mut Vec<u8>, u32)| {
+        let mut out = Vec::new();
+        (0..count).for_each(|index| put(&mut out, index));
+        out
+    };
+    let mut oversized = Vec::new();
+    Head {
+        len: Config::default().max_frame_size + 1,
+        kind: frame::DATA,
+        flags: 0,
+        stream: 1,
+    }
+    .put(&mut oversized);
+    let resets = |count| {
+        repeated(count, &|out, index| {
+            headers(out, frame::END_HEADERS, 2 * index + 1);
+            frame::put_rst_stream(out, 2 * index + 1, Reason::CANCEL);
+        })
+    };
+    let after_headers = |flags: u8, rest: Vec<u8>| {
+        let mut out = Vec::new();
+        headers(&mut out, flags, 1);
+        [out, rest].concat()
+    };
+    let window = frame::MAX_WINDOW.to_be_bytes();
+    let cases = [
+        (
+            "a frame larger than our SETTINGS_MAX_FRAME_SIZE",
+            oversized,
+            frame::GOAWAY,
+            Reason::FRAME_SIZE_ERROR,
+        ),
+        (
+            "requests reset as soon as sent",
+            resets(300),
+            frame::GOAWAY,
+            Reason::ENHANCE_YOUR_CALM,
+        ),
+        (
+            "a header block without an end",
+            after_headers(
+                0,
+                repeated(100, &|out, _| {
+                    put_frame(out, frame::CONTINUATION, 0, 1, &[]);
+                }),
+            ),
+            frame::GOAWAY,
+            Reason::ENHANCE_YOUR_CALM,
+        ),
+        (
+            "DATA frames with nothing in them",
+            after_headers(
+                frame::END_HEADERS,
+                repeated(1100, &|out, _| put_frame(out, frame::DATA, 0, 1, &[])),
+            ),
+            frame::GOAWAY,
+            Reason::ENHANCE_YOUR_CALM,
+        ),
+        (
+            "a frame inside a header block",
+            after_headers(
+                0,
+                repeated(1, &|out, _| {
+                    put_frame(out, frame::PING, 0, 0, &[0; 8]);
+                }),
+            ),
+            frame::GOAWAY,
+            Reason::PROTOCOL_ERROR,
+        ),
+        (
+            "a pushed stream",
+            after_headers(
+                frame::END_HEADERS,
+                repeated(1, &|out, _| {
+                    put_frame(out, frame::PUSH_PROMISE, 0, 1, &[0, 0, 0, 2]);
+                }),
+            ),
+            frame::GOAWAY,
+            Reason::PROTOCOL_ERROR,
+        ),
+        (
+            // Our SETTINGS are not acknowledged: the stream has the default window.
+            "DATA past the stream's window",
+            after_headers(
+                frame::END_HEADERS,
+                repeated(5, &|out, _| {
+                    put_frame(out, frame::DATA, 0, 1, &[0; 16_384]);
+                }),
+            ),
+            frame::RST_STREAM,
+            Reason::FLOW_CONTROL_ERROR,
+        ),
+        (
+            "a stream window past 2^31-1",
+            after_headers(
+                frame::END_HEADERS,
+                repeated(1, &|out, _| {
+                    put_frame(out, frame::WINDOW_UPDATE, 0, 1, &window);
+                }),
+            ),
+            frame::RST_STREAM,
+            Reason::FLOW_CONTROL_ERROR,
+        ),
+        (
+            "a connection window past 2^31-1",
+            repeated(1, &|out, _| {
+                put_frame(out, frame::WINDOW_UPDATE, 0, 0, &window);
+            }),
+            frame::GOAWAY,
+            Reason::FLOW_CONTROL_ERROR,
+        ),
+        (
+            "SETTINGS that take a stream's window past 2^31-1",
+            after_headers(
+                frame::END_HEADERS,
+                repeated(1, &|out, _| {
+                    frame::put_window_update(out, 1, 1);
+                    let entry = [&[0, 4][..], &window].concat();
+                    put_frame(out, frame::SETTINGS, 0, 0, &entry);
+                }),
+            ),
+            frame::GOAWAY,
+            Reason::FLOW_CONTROL_ERROR,
+        ),
+    ];
+    for (case, out, kind, code) in cases {
+        // Not TCP, where a server that gives up with frames unread takes its GOAWAY back with a
+        // reset.
+        let (c, s) = tokio::io::duplex(1 << 20);
+        let mut c = raw_client_over(c, s).await;
+        c.write_all(&out).await.unwrap();
+        let seen = read_until(&mut c, kind, 1, Some(code)).await;
+        assert!(
+            !seen.iter().any(|(head, _)| head.kind == frame::GOAWAY),
+            "{case}: GOAWAY before the expected frame"
+        );
+    }
+
+    let mut c = raw_client().await;
+    let mut out = resets(100);
+    put_frame(&mut out, frame::PING, 0, 0, &[7; 8]);
+    c.write_all(&out).await.unwrap();
+    let seen = read_until(&mut c, frame::PING, 0, None).await;
+    assert!(
+        !seen.iter().any(|(head, _)| head.kind == frame::GOAWAY),
+        "a hundred resets are a busy client's"
+    );
 }
 
 /// What a client sent before it saw our reset of a stream is ignored: the connection goes on.
@@ -876,8 +1060,9 @@ async fn control_and_bulk_streams_interleave_without_stalling() {
 }
 
 /// Uploads nobody reads, from their start or after a while, hold a part of the connection's
-/// window and leave the rest to an upload beside them.
-#[tokio::test]
+/// window and leave the rest to an upload beside them. The clock is paused: a stream that waits for
+/// a busy machine would pass for an idle one, whose window the others are given too.
+#[tokio::test(start_paused = true)]
 async fn unread_streams_leave_window_to_the_others() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -886,7 +1071,7 @@ async fn unread_streams_leave_window_to_the_others() {
         connection_window: 4 * 1024 * 1024,
         ..Config::default()
     };
-    let (c, s) = tcp_pair().await;
+    let (c, s) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let mut connection = server::handshake(s, config);
         while let Some(accepted) = connection.accept().await {
@@ -923,21 +1108,13 @@ async fn unread_streams_leave_window_to_the_others() {
     let (sender, connection) = client::handshake(c, config);
     tokio::spawn(connection);
     let taken = Arc::new(AtomicUsize::new(0));
-    for path in ["/read-then-stall", "/read-then-stall"] {
+    // Six whole windows would be more than the connection's.
+    let paths = [&["/read-then-stall"; 4][..], &["/stall"; 2]].concat();
+    for path in paths {
         let (_, mut stream) = sender.send_request(&request(path), false).unwrap();
-        tokio::spawn(async move {
-            let block = Bytes::from(pattern(16 * 1024, 3));
-            loop {
-                poll_fn(|cx| stream.poll_ready_send(cx)).await.unwrap();
-                stream.start_send(block.clone());
-            }
-        });
-    }
-    for _ in 0..2 {
-        let (_, mut stream) = sender.send_request(&request("/stall"), false).unwrap();
         let taken = Arc::clone(&taken);
         tokio::spawn(async move {
-            let block = Bytes::from(pattern(16 * 1024, 1));
+            let block = Bytes::from(pattern(16 * 1024, 3));
             loop {
                 poll_fn(|cx| stream.poll_ready_send(cx)).await.unwrap();
                 stream.start_send(block.clone());
@@ -945,11 +1122,23 @@ async fn unread_streams_leave_window_to_the_others() {
             }
         });
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let held = taken.load(Ordering::Relaxed);
+    // What is read, a window each for the streams never read, then nothing more.
+    let least = 4 * 4 * 1024 * 1024 + 2 * 1024 * 1024;
+    let stalled = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut before = 0;
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = taken.load(Ordering::Relaxed);
+            if now >= least && now == before {
+                break;
+            }
+            before = now;
+        }
+    });
     assert!(
-        held >= 2 * 1024 * 1024,
-        "the unread streams took only {held} bytes"
+        stalled.await.is_ok(),
+        "the unread streams took {} bytes",
+        taken.load(Ordering::Relaxed)
     );
 
     let (response, mut stream) = sender.send_request(&request("/up"), false).unwrap();
@@ -974,6 +1163,57 @@ async fn unread_streams_leave_window_to_the_others() {
     tokio::time::timeout(Duration::from_secs(10), upload)
         .await
         .expect("the upload beside unread streams finishes");
+}
+
+/// Window that was read, but little enough to wait for more before it is given back, must come back
+/// once unread streams took what was left: nothing else moves the connection then.
+#[tokio::test]
+async fn window_read_early_comes_back_when_unread_data_takes_the_rest() {
+    const WINDOW: usize = 128 * 1024;
+    const READ: usize = 48 * 1024;
+    let config = Config {
+        stream_window: WINDOW as u32,
+        connection_window: WINDOW as u32,
+        ..Config::default()
+    };
+    let (c, s) = tokio::io::duplex(1024 * 1024);
+    let (accept, mut accepting) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut server = server::handshake(s, config);
+        while let Some(Ok((_, stream))) = server.accept().await {
+            accept.send(stream).unwrap();
+        }
+    });
+    let (sender, connection) = client::handshake(c, config);
+    tokio::spawn(connection);
+    let mut open = Vec::new();
+    let mut accepted = Vec::new();
+    // One read whole, one never read that takes the rest, and one that needs what the first left.
+    for (path, len) in [("/read", READ), ("/unread", WINDOW - READ), ("/late", 1024)] {
+        let (_, mut stream) = sender.send_request(&request(path), false).unwrap();
+        let sending = async {
+            let mut data = Bytes::from(pattern(len, 1));
+            while !data.is_empty() {
+                let part = data.split_to(data.len().min(16 * 1024));
+                poll_fn(|cx| stream.poll_ready_send(cx)).await.unwrap();
+                stream.start_send(part);
+            }
+            poll_fn(|cx| stream.poll_flush_send(cx)).await.unwrap();
+        };
+        let reading = async {
+            let mut stream = accepting.recv().await.unwrap();
+            let mut read = 0;
+            while path != "/unread" && read < len {
+                let chunk = poll_fn(|cx| stream.poll_chunk(cx, usize::MAX));
+                read += chunk.await.unwrap().unwrap().len();
+            }
+            stream
+        };
+        let both = async { tokio::join!(sending, reading) };
+        let done = tokio::time::timeout(Duration::from_secs(5), both).await;
+        accepted.push(done.unwrap_or_else(|_| panic!("{path} is stuck")).1);
+        open.push(stream);
+    }
 }
 
 #[tokio::test]
@@ -1035,7 +1275,7 @@ async fn trailers_end_a_side_and_reach_the_peer() {
 /// A peer that sends frames the server answers with RST_STREAM and never reads: the replies
 /// queued while the server's writes stall stay bounded, and the connection ends with
 /// ENHANCE_YOUR_CALM.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
     type FrameFor = fn(u32) -> Vec<u8>;
     let cases: [(&str, FrameFor); 2] = [
@@ -1108,7 +1348,7 @@ async fn a_peer_that_does_not_read_its_resets_is_cut_off() {
 
 /// A peer that sends requests the application answers at once (a wrong path's 404) and never
 /// reads: the server stops reading it rather than queue answers without end.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn answers_to_a_peer_that_does_not_read_stay_bounded() {
     const FRAMES: u32 = 100_000;
     let (mut c, s) = tokio::io::duplex(4096);
@@ -1276,4 +1516,54 @@ async fn the_go_profile_opens_as_go_s_client_does() {
     let hex: String = got.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(hex, GO);
     driver.abort();
+}
+
+/// Connection window assigned to a stream whose own window is nearly used up must not stay with
+/// it: nobody reads that stream, and the others wait for the window it cannot use.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_stream_keeps_no_window_the_others_wait_for() {
+    const UNIT: usize = 16 * 1024;
+    let config = Config {
+        stream_window: 4 * UNIT as u32,
+        connection_window: 6 * UNIT as u32,
+        ..Config::default()
+    };
+    let (c, s) = tokio::io::duplex(1024 * 1024);
+    let (accept, mut accepting) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut server = server::handshake(s, config);
+        while let Some(Ok((_, stream))) = server.accept().await {
+            accept.send(stream).unwrap();
+        }
+    });
+    let (sender, connection) = client::handshake(c, config);
+    tokio::spawn(connection);
+    let settle = || tokio::time::sleep(Duration::from_millis(1));
+    async fn send(stream: &mut Stream, len: usize) {
+        poll_fn(|cx| stream.poll_ready_send(cx)).await.unwrap();
+        stream.start_send(Bytes::from(pattern(len, 1)));
+        poll_fn(|cx| stream.poll_flush_send(cx)).await.unwrap();
+    }
+    let (_a, mut unread) = sender.send_request(&request("/unread"), false).unwrap();
+    let (_b, mut read) = sender.send_request(&request("/read"), false).unwrap();
+    let _unread_at_server = accepting.recv().await.unwrap();
+    let mut read_at_server = accepting.recv().await.unwrap();
+    settle().await;
+    send(&mut unread, 3 * UNIT).await;
+    send(&mut read, 3 * UNIT).await;
+    let waiting = tokio::spawn(async move {
+        send(&mut unread, 3 * UNIT).await;
+        unread
+    });
+    settle().await;
+    let mut got = 0;
+    while got < 3 * UNIT {
+        let chunk = poll_fn(|cx| read_at_server.poll_chunk(cx, usize::MAX));
+        got += chunk.await.unwrap().unwrap().len();
+    }
+    settle().await;
+    tokio::time::timeout(Duration::from_secs(60), send(&mut read, 1024))
+        .await
+        .expect("the stream that is read goes on");
+    assert!(!waiting.is_finished());
 }

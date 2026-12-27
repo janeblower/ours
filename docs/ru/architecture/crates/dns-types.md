@@ -40,4 +40,5 @@
 
 ## Тесты
 
-Юнит-тесты в `src/`.
+Юнит-тесты в `src/`; `crates/dns-types/tests/records.rs` — текст записей каждого типа против
+miekg/dns (`tests/data/miekg.txt`).

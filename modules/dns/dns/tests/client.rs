@@ -210,6 +210,154 @@ async fn a_cached_answer_carries_no_edns_to_a_query_without() {
     }
 }
 
+/// What a query asks for beside its question is not in the cache's key, so such a query is never
+/// answered from there: a cached answer has no signatures for one that wants them.
+#[tokio::test]
+async fn a_query_that_asks_for_more_is_not_answered_from_the_cache() {
+    let opt = |ttl, data: &[u8]| Record {
+        ttl,
+        data: data.to_vec(),
+        ..Record::opt(1232)
+    };
+    let question = query("edns.example", TYPE_A, 1).questions.remove(0);
+    let address = Record {
+        name: question.name.clone(),
+        rtype: TYPE_A,
+        class: 1,
+        ttl: 0,
+        data: vec![192, 0, 2, 77],
+    };
+    let asking = |change: &dyn Fn(&mut Message)| {
+        let mut query = query("edns.example", TYPE_A, 1);
+        change(&mut query);
+        query
+    };
+    for (what, query, asked) in [
+        ("nothing", asking(&|_| {}), 1),
+        (
+            "a size",
+            asking(&|query| query.additionals.push(opt(0, &[]))),
+            1,
+        ),
+        (
+            "DNSSEC",
+            asking(&|query| query.additionals.push(opt(0x8000, &[]))),
+            2,
+        ),
+        (
+            "a cookie",
+            asking(&|query| query.additionals.push(opt(0, &[0, 10, 0, 2, 1, 2]))),
+            2,
+        ),
+        (
+            "two OPT records",
+            asking(&|query| query.additionals.extend([opt(0, &[]), opt(0, &[])])),
+            2,
+        ),
+        (
+            "a record that is no OPT",
+            asking(&|query| query.additionals.push(address.clone())),
+            2,
+        ),
+        (
+            "two questions",
+            asking(&|query| query.questions.push(question.clone())),
+            2,
+        ),
+        (
+            "an update",
+            asking(&|query| query.authorities.push(address.clone())),
+            2,
+        ),
+    ] {
+        let transport = Counting::new(60);
+        let server = Server::new(Arc::clone(&transport) as _);
+        let client = client(None);
+        for _ in 0..2 {
+            client
+                .exchange(0, &server, &query, &QueryOptions::default(), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(transport.asked(), asked, "{what}");
+    }
+}
+
+/// A server whose answers depend on the network the host is on.
+struct Networked {
+    inner: Arc<Counting>,
+    network: Mutex<String>,
+}
+
+impl Transport for Networked {
+    fn kind(&self) -> &'static str {
+        "test"
+    }
+
+    fn tag(&self) -> &str {
+        "networked"
+    }
+
+    fn exchange<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message, String>> {
+        self.inner.exchange(query)
+    }
+
+    fn environment(&self) -> Vec<String> {
+        vec![self.network.lock().unwrap().clone()]
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_kept_until_the_network_changes_or_the_cache_is_cleared() {
+    let transport = Arc::new(Networked {
+        inner: Counting::new(60),
+        network: Mutex::new("home".into()),
+    });
+    let server = Server::new(Arc::clone(&transport) as _);
+    let client = client(None);
+    let ask = async || {
+        let (query, options) = (query("printer.example", TYPE_A, 1), QueryOptions::default());
+        let answer = client.exchange(0, &server, &query, &options, None);
+        first(&answer.await.unwrap())
+    };
+    let nth = |n: u8| IpAddr::from([192, 0, 2, n]);
+    assert_eq!((ask().await, ask().await), (nth(1), nth(1)));
+    *transport.network.lock().unwrap() = "work".into();
+    assert_eq!((ask().await, ask().await), (nth(2), nth(2)), "at work");
+    *transport.network.lock().unwrap() = "home".into();
+    assert_eq!(ask().await, nth(1), "back at home");
+    client.clear();
+    assert_eq!((ask().await, ask().await), (nth(3), nth(3)), "cleared");
+}
+
+/// An answer asked for on one network and come on another belongs to neither.
+#[tokio::test]
+async fn an_answer_that_comes_after_the_network_changed_is_not_kept() {
+    let transport = Arc::new(Networked {
+        inner: Arc::new(Counting {
+            delay: Duration::from_millis(10),
+            ..Arc::into_inner(Counting::new(60)).unwrap()
+        }),
+        network: Mutex::new("home".into()),
+    });
+    let server = Server::new(Arc::clone(&transport) as _);
+    let client = client(None);
+    let (query, options) = (query("move.example", TYPE_A, 1), QueryOptions::default());
+    let (answer, ()) = tokio::join!(client.exchange(0, &server, &query, &options, None), async {
+        *transport.network.lock().unwrap() = "work".into()
+    });
+    assert_eq!(first(&answer.unwrap()), IpAddr::from([192, 0, 2, 1]));
+    for network in ["work", "home"] {
+        *transport.network.lock().unwrap() = network.into();
+        let before = transport.inner.asked();
+        client
+            .exchange(0, &server, &query, &options, None)
+            .await
+            .unwrap();
+        assert_eq!(transport.inner.asked(), before + 1, "at {network}");
+    }
+}
+
 #[tokio::test]
 async fn failures_and_zero_ttls_are_not_kept() {
     let transport = Counting::new(0);

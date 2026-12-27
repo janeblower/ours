@@ -256,6 +256,7 @@ struct Queue {
 struct Returned {
     pool: u32,
     max_cached: u32,
+    /// Empty for a buffer the inbox had no room for: its taker counts it until it hears of it.
     storage: Box<[u8]>,
 }
 
@@ -263,15 +264,15 @@ struct Returned {
 const INBOX_BYTES: usize = 2 * 1024 * 1024;
 
 impl Inbox {
-    fn put(&self, returned: Returned) {
+    fn put(&self, mut returned: Returned) {
         let mut queue = lock(&self.returned);
-        let freed = if queue.bytes + returned.storage.len() <= INBOX_BYTES {
+        let mut freed = Box::default();
+        if queue.bytes + returned.storage.len() <= INBOX_BYTES {
             queue.bytes += returned.storage.len();
-            queue.buffers.push(returned);
-            None
         } else {
-            Some(returned)
-        };
+            freed = std::mem::take(&mut returned.storage);
+        }
+        queue.buffers.push(returned);
         drop(queue);
         drop(freed);
     }
@@ -286,7 +287,12 @@ impl Cache {
             self.vecs.clear();
             self.slots.iter_mut().for_each(|slot| slot.spare.clear());
             if let Some(inbox) = &self.inbox {
-                drop(std::mem::take(&mut *lock(&inbox.returned)));
+                let queue = std::mem::take(&mut *lock(&inbox.returned));
+                for returned in queue.buffers {
+                    if let Some(slot) = self.slots.get_mut(returned.pool as usize) {
+                        slot.taken -= 1;
+                    }
+                }
             }
         }
         self
@@ -314,7 +320,7 @@ impl Cache {
         {
             let slot = self.slot(pool);
             slot.taken -= 1;
-            if slot.spare.free.len() < max_cached as usize {
+            if !storage.is_empty() && slot.spare.free.len() < max_cached as usize {
                 slot.spare.free.push(storage);
             }
         }
@@ -725,6 +731,32 @@ mod tests {
         assert_eq!(pool.in_use(), 1);
         drop(again);
         assert_eq!((pool.cached(), pool.in_use()), (1, 0));
+    }
+
+    /// Whatever became of a buffer another thread gave back, its taker holds it no longer: a
+    /// count left behind would keep the pool crowded for good.
+    #[test]
+    fn buffers_freed_on_the_way_back_are_not_in_use() {
+        let _counting = counting();
+        let size = 64 * 1024;
+        let pool = BufPool::new(size, 0, 4);
+        let give_back = |count: usize| {
+            let held: Vec<Buf> = (0..count).map(|_| pool.get()).collect();
+            std::thread::spawn(move || drop(held)).join().unwrap();
+            assert_eq!(pool.in_use(), count, "not taken in yet");
+        };
+        let fits = INBOX_BYTES / size;
+        give_back(fits + CROWDED);
+        CACHE.with_borrow(|cache| {
+            let queue = lock(&cache.inbox.as_ref().unwrap().returned);
+            assert_eq!(queue.bytes, fits * size, "the inbox is bounded");
+        });
+        trim_thread();
+        assert_eq!((pool.in_use(), pool.is_crowded()), (0, false));
+
+        give_back(3);
+        trim_all();
+        assert_eq!((pool.cached(), pool.in_use()), (0, 0));
     }
 
     #[test]

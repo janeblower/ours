@@ -246,4 +246,46 @@ mod tests {
         assert_eq!(read.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert!(writer.write_all(b"late").await.is_err());
     }
+
+    /// Sends into `sent` and receives nothing.
+    struct Quiet(Arc<Mutex<usize>>);
+
+    impl PacketConn for Quiet {
+        fn poll_recv(&mut self, _: &mut Context<'_>) -> Poll<io::Result<(Buf, Destination)>> {
+            Poll::Pending
+        }
+
+        fn poll_send_ready(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn send(&mut self, _: Buf, _: &Destination) -> io::Result<()> {
+            *lock(&self.0) += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_wakes_the_reader_of_packets_and_sends_no_more() {
+        let access = Access::default();
+        let sent = Arc::new(Mutex::new(0));
+        let mut reader = access.packets(Box::new(Quiet(Arc::clone(&sent))));
+        let mut writer = access.packets(Box::new(Quiet(Arc::clone(&sent))));
+        let to = Destination::Socket("192.0.2.1:53".parse().unwrap());
+        writer.send(ours_bufpool::packet_buf(1), &to).unwrap();
+        let reading = crate::task::spawn(async move {
+            std::future::poll_fn(|cx| reader.poll_recv(cx))
+                .await
+                .map(drop)
+        });
+        tokio::task::yield_now().await;
+        access.revoke();
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), reading)
+            .await
+            .expect("the reader wakes")
+            .unwrap();
+        assert_eq!(read.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        assert!(writer.send(ours_bufpool::packet_buf(1), &to).is_err());
+        assert_eq!(*lock(&sent), 1, "a packet went out after the user was gone");
+    }
 }

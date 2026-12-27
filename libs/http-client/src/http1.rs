@@ -486,6 +486,39 @@ mod tests {
         );
     }
 
+    /// Neither a head nor a body without a length may grow for as long as the server sends.
+    #[tokio::test]
+    async fn heads_and_bodies_without_a_length_are_bounded() {
+        let head = |fill: usize| {
+            let mut wire = b"HTTP/1.1 200 OK\r\n".to_vec();
+            while wire.len() < fill {
+                wire.extend_from_slice(b"X: ");
+                wire.resize(wire.len() + 1000, b'x');
+                wire.extend_from_slice(b"\r\n");
+            }
+            wire.extend_from_slice(b"\r\n");
+            wire
+        };
+        let max = MAX_HEAD as usize;
+        assert!(read_head(&mut &head(max / 2)[..]).await.is_ok());
+        let error = read_head(&mut &head(max)[..]).await.unwrap_err();
+        assert_eq!(error.message(), "header too long or cut short");
+
+        for (len, fits) in [(1000, true), (1001, false)] {
+            let wire = [b"HTTP/1.1 200 OK\r\n\r\n", &vec![b'x'; len][..]].concat();
+            let mut reader = BufReader::new(&wire[..]);
+            let head = read_head(&mut reader).await.unwrap();
+            let body = read_body(reader, &head, 1000).await;
+            match fits {
+                true => assert_eq!(body.unwrap().len(), len),
+                false => assert_eq!(
+                    body.unwrap_err().message(),
+                    "response body exceeds the 1000-byte limit"
+                ),
+            }
+        }
+    }
+
     /// The body is a stream: the first chunk arrives before the rest is written, so a caller that
     /// keeps the connection open can read as it goes instead of waiting for the end.
     #[tokio::test]

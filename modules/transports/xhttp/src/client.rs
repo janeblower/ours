@@ -619,7 +619,7 @@ impl Posts {
                 let full = waited || short;
                 (q.seq, std::mem::take(&mut q.chunks), bytes, full)
             };
-            let started = std::time::Instant::now();
+            let started = tokio::time::Instant::now();
             let sent = {
                 let gone = self.gone.notified();
                 tokio::pin!(gone);
@@ -657,7 +657,7 @@ impl Posts {
         reply: Reply,
         bytes: usize,
         full: bool,
-        started: std::time::Instant,
+        started: tokio::time::Instant,
     ) {
         let result = {
             let gone = self.gone.notified();

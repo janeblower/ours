@@ -312,6 +312,13 @@ mod tests {
             &[1, 0, 0, 0, 2, 10, 0][..],
             &[0, 0, 0, 0, 8, 10, 3, 1, 2, 3],
             &[0, 0, 0, 0, 2, 10],
+            // Lengths past 64 bits: by the tenth byte, and by an eleventh.
+            &[
+                0, 0, 0, 0, 11, 10, 128, 128, 128, 128, 128, 128, 128, 128, 128, 2,
+            ],
+            &[
+                0, 0, 0, 0, 12, 10, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 0,
+            ],
         ] {
             assert!(
                 decode_bytewise(bytes).is_err(),
@@ -348,6 +355,42 @@ mod tests {
             assert!(!decoder.partial(), "split {split}");
             assert_eq!(got.len(), 301, "split {split}");
             assert_eq!(&got[..300], &payload[..], "split {split}");
+        }
+    }
+
+    /// A gzip body of `payload` as one field, in a message that says it is compressed.
+    fn compressed(payload: usize) -> Vec<u8> {
+        use std::io::Write;
+        let (prefix, len) = prefix(payload);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&prefix[5..len]).unwrap();
+        gz.write_all(&vec![7; payload]).unwrap();
+        let body = gz.finish().unwrap();
+        let mut wire = vec![1];
+        wire.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&body);
+        wire
+    }
+
+    #[test]
+    fn a_message_past_the_limit_is_refused() {
+        let limit = GRPC_MAX_MESSAGE_LEN as u32 + 16;
+        for (length, taken) in [(limit, true), (limit + 1, false), (u32::MAX, false)] {
+            let mut header = vec![0];
+            header.extend_from_slice(&length.to_be_bytes());
+            let step = Decoder::default().step(&header);
+            assert_eq!(step.is_ok(), taken, "{length} bytes: {step:?}");
+        }
+        // A small message that unpacks to a large one is held to the same limit.
+        let most = GRPC_MAX_MESSAGE_LEN as usize;
+        for (payload, taken) in [(most, true), (most + 16, false), (4 * most, false)] {
+            let wire = compressed(payload);
+            assert!(wire.len() < most / 10);
+            let mut decoder = Decoder::with_encoding(Some(b"gzip")).unwrap();
+            let step = decoder.step(&wire);
+            assert_eq!(step.is_ok(), taken, "{payload} bytes unpacked: {step:?}");
+            let unpacked = decoder.inflated(usize::MAX).map(|payload| payload.len());
+            assert_eq!(unpacked, taken.then_some(payload));
         }
     }
 

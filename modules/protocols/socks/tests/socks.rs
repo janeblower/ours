@@ -497,16 +497,19 @@ async fn a_udp_associate_relays_datagrams_to_the_target() {
     assert_eq!(&back[..len], &frame, "the reply is framed as it was sent");
     let _ = &mut request;
 
-    // The session ends with the TCP connection: the socket closes and datagrams stop arriving.
+    // The session ends with the TCP connection: its socket closes, which a connected one hears
+    // of as a refusal.
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    socket.send_to(&frame, bind).await.unwrap();
-    let silent =
-        tokio::time::timeout(Duration::from_millis(300), socket.recv_from(&mut back)).await;
-    assert!(
-        silent.is_err(),
-        "the associate outlived its control connection"
-    );
+    let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    probe.connect(bind).await.unwrap();
+    let closed = async {
+        while probe.send(b"").await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the associate outlived its control connection");
     server.close().await;
 }
 
@@ -516,8 +519,12 @@ struct Client {
 }
 
 fn client_of(port: u16, extra: &str) -> Client {
+    client_at(SocketAddr::from(([127, 0, 0, 1], port)), extra)
+}
+
+fn client_at(server: SocketAddr, extra: &str) -> Client {
     let text = format!(
-        r#"{{"outbounds": {{"proxy": {{"socks": {{"server": "127.0.0.1:{port}" {extra}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
+        r#"{{"outbounds": {{"proxy": {{"socks": {{"server": "{server}" {extra}}}}}}}, "route": {{"final": {{"outbound": "proxy"}}}}}}"#
     );
     let options = ours_testkit::config(text.as_bytes(), &REGISTRY.decoders());
     let outbound = &options.outbounds[0].1;
@@ -782,17 +789,20 @@ async fn udp_associate_carries_packets_between_our_outbound_and_our_inbound() {
         packet.extend_from_slice(&bytes).unwrap();
         conn.send(packet, &ours_api::Destination::Socket(target))
             .unwrap();
-        let (back, from) = tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| conn.poll_recv(cx)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            (&back[..], from),
-            (&bytes[..], ours_api::Destination::Socket(target))
-        );
+        // The server's socket takes a packet from anyone, a late reply to the port's last owner
+        // among them.
+        let reply = async {
+            loop {
+                let (back, from) = std::future::poll_fn(|cx| conn.poll_recv(cx)).await.unwrap();
+                if from == ours_api::Destination::Socket(target) {
+                    return back;
+                }
+            }
+        };
+        let back = tokio::time::timeout(Duration::from_secs(5), reply)
+            .await
+            .expect("no reply came from the target");
+        assert_eq!(&back[..], &bytes[..]);
     }
     server.close().await;
 }
@@ -1018,29 +1028,44 @@ fn an_inbound_takes_a_detour_and_probes_its_netns() {
     );
 }
 
-/// The outbound is a `PacketConn` over a real associate; its control connection is kept open by
-/// the client side, which the inbound ends the session with.
+/// A reply that names no address, `0.0.0.0:port`, is of the server the client is connected to.
+/// The server is not on 127.0.0.1, where the system would send what goes to 0.0.0.0 anyway.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_udp_associate_that_names_no_usable_address_falls_back_to_the_connection() {
-    let target = udp_echo().await;
-    let server = server("").await;
-    let client = client_of(server.address.port(), "");
-    // The request names no destination at all: the reply's bind is used, which is the server's
-    // own socket on loopback.
-    let destination = ours_api::Destination::Socket(SocketAddr::from(([0, 0, 0, 0], 0)));
-    let mut conn: Box<dyn PacketConn> = client
-        .outbound
-        .connect_packet(&metadata(target, Network::Udp))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let associate = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+    let port = associate.local_addr().unwrap().port();
+    let answering = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.read_exact(&mut [0; 3]).await.unwrap();
+        stream.write_all(&[5, 0]).await.unwrap();
+        stream.read_exact(&mut [0; 10]).await.unwrap();
+        let [high, low] = port.to_be_bytes();
+        let reply = [5, 0, 0, 1, 0, 0, 0, 0, high, low];
+        stream.write_all(&reply).await.unwrap();
+        stream
+    };
+    let client = client_at(listener.local_addr().unwrap(), "");
+    let target: SocketAddr = "192.0.2.7:53".parse().unwrap();
+    let metadata = metadata(target, Network::Udp);
+    let (conn, _stream) = tokio::join!(client.outbound.connect_packet(&metadata), answering);
+    let mut conn: Box<dyn PacketConn> = conn.unwrap();
     let mut packet = ours_bufpool::packet_buf(4);
     packet.extend_from_slice(b"ping").unwrap();
     std::future::poll_fn(|cx| conn.poll_send_ready(cx))
         .await
         .unwrap();
-    conn.send(packet, &destination).map(drop).unwrap();
-    let _ = &mut conn;
-    server.close().await;
+    conn.send(packet, &target.into()).unwrap();
+    std::future::poll_fn(|cx| conn.poll_flush(cx))
+        .await
+        .unwrap();
+    let mut datagram = [0; 64];
+    let received = associate.recv(&mut datagram);
+    let len = tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .expect("the datagram went elsewhere")
+        .unwrap();
+    assert_eq!(datagram[..len], *b"\0\0\0\x01\xc0\0\x02\x07\0\x35ping");
 }
 
 /// The services an outbound is built with: the certificate store and the dialers.

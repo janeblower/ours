@@ -301,7 +301,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::codec::Reader;
-    use crate::handshake::Alert;
+    use crate::handshake::{Alert, CERTIFICATE_VERIFY, FINISHED};
     use crate::verify::{Roots, ServerVerifier};
 
     pub(crate) fn data(name: &str) -> Vec<u8> {
@@ -370,6 +370,15 @@ pub(super) mod tests {
     /// Runs the handshake, the client's flight of each level handed to the server and back,
     /// and returns the client's 1-RTT secrets and the server's.
     fn run(client: &mut Client, server: &mut Connection) -> Result<(Secrets, Vec<u8>), Error> {
+        run_changing(client, server, |_| {})
+    }
+
+    /// [`run`] with what the server says passed through `change`.
+    fn run_changing(
+        client: &mut Client,
+        server: &mut Connection,
+        change: impl Fn(&mut [u8]),
+    ) -> Result<(Secrets, Vec<u8>), Error> {
         let mut client_level = 0;
         let mut client_keys = None;
         for _ in 0..8 {
@@ -401,11 +410,12 @@ pub(super) mod tests {
             }
             loop {
                 let mut out = Vec::new();
-                let change = server.write_hs(&mut out);
+                let keys = server.write_hs(&mut out);
                 if !out.is_empty() {
+                    change(&mut out);
                     client.read(&out)?;
                 }
-                if change.is_none() {
+                if keys.is_none() {
                     break;
                 }
             }
@@ -472,6 +482,40 @@ pub(super) mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// The server proves its key by the signature of CertificateVerify and that it saw the same
+    /// handshake by Finished: a bit wrong in either ends the handshake.
+    #[test]
+    fn a_wrong_signature_or_finished_is_refused() {
+        for (kind, refusal) in [
+            (CERTIFICATE_VERIFY, "BadSignature"),
+            (FINISHED, "invalid server finished hash"),
+        ] {
+            let mut client = Client::new(
+                config(&[b"h3"]),
+                Some("example.com"),
+                ServerName::try_from("example.com").unwrap(),
+                Vec::new(),
+            );
+            let garbled = std::cell::Cell::new(false);
+            let garble = |mut flight: &mut [u8]| {
+                while let [found, a, b, c, ..] = *flight {
+                    let length = u32::from_be_bytes([0, a, b, c]) as usize;
+                    let (message, rest) = flight.split_at_mut(4 + length);
+                    if found == kind {
+                        message[3 + length] ^= 1;
+                        garbled.set(true);
+                    }
+                    flight = rest;
+                }
+            };
+            let result = run_changing(&mut client, &mut server(b"h3"), garble);
+            assert!(garbled.get(), "the server sent no message {kind}");
+            let error = result.err().unwrap();
+            assert_eq!(error.alert, Alert::DecryptError as u8);
+            assert!(error.message.contains(refusal), "{}", error.message);
+        }
     }
 
     #[test]

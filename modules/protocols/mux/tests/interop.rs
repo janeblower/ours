@@ -146,13 +146,13 @@ async fn yamux_flow_control_carries_more_than_a_window() {
         let mut stream = server.accept().await.unwrap();
         let mut received = Vec::new();
         stream.read_to_end(&mut received).await.unwrap();
-        received.len()
+        received
     });
     let mut stream = client.open().await.unwrap();
-    let payload = vec![7u8; 3 * 1024 * 1024];
+    let payload: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i / 251) as u8).collect();
     stream.write_all(&payload).await.unwrap();
     stream.shutdown().await.unwrap();
-    assert_eq!(accepting.await.unwrap(), payload.len());
+    assert!(accepting.await.unwrap() == payload);
     client.close();
 }
 
@@ -190,19 +190,23 @@ async fn yamux_half_close_leaves_the_read_open() {
     client.close();
 }
 
-#[tokio::test]
+/// Keepalive is what keeps an idle session open: one whose peer sends none goes.
+#[tokio::test(start_paused = true)]
 async fn smux_keepalive_keeps_an_idle_session_open() {
-    let (client, server) = duplex(1 << 16);
     let config = smux::Config {
-        keepalive: Some(Duration::from_millis(20)),
-        keepalive_timeout: Duration::from_millis(200),
+        keepalive: Some(Duration::from_secs(10)),
+        keepalive_timeout: Duration::from_secs(30),
         ..smux::Config::default()
     };
+    let (client, server) = duplex(1 << 16);
     let client = smux::Session::client(client, config.clone()).unwrap();
-    let server = smux::Session::server(server, config).unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    let server = smux::Session::server(server, config.clone()).unwrap();
+    let (alone, _peer) = duplex(1 << 16);
+    let alone = smux::Session::client(alone, config).unwrap();
+    tokio::time::sleep(Duration::from_secs(300)).await;
     assert!(!client.is_closed());
     assert!(!server.is_closed());
+    assert!(alone.is_closed());
     let mut stream = client.open().await.unwrap();
     stream.write_all(b"still here").await.unwrap();
     let mut inbound = server.accept().await.unwrap();
@@ -213,13 +217,22 @@ async fn smux_keepalive_keeps_an_idle_session_open() {
     server.close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn yamux_ping_measures_a_round_trip() {
-    let (client, server) = yamux_pair();
-    let round_trip = client.ping().await.unwrap();
-    assert!(round_trip < Duration::from_secs(1));
+    let (client, mut server) = duplex(1 << 16);
+    let client = yamux::Session::client(client, yamux::Config::default()).unwrap();
+    let answer = async {
+        let mut ping = [0u8; 12];
+        server.read_exact(&mut ping).await.unwrap();
+        assert_eq!(ping[..4], [0, 2, 0, 1]);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        ping[3] = 2;
+        server.write_all(&ping).await.unwrap();
+    };
+    let (round_trip, ()) = tokio::join!(client.ping(), answer);
+    let round_trip = round_trip.unwrap();
+    assert!((2..3).contains(&round_trip.as_secs()), "{round_trip:?}");
     client.close();
-    server.close();
 }
 
 #[tokio::test]
@@ -239,6 +252,26 @@ async fn a_closed_session_ends_its_streams() {
     );
     assert!(stream.write_all(b"x").await.is_err());
     client.close();
+}
+
+/// A download cut off with its connection must not look complete.
+#[tokio::test]
+async fn a_connection_lost_within_a_frame_cuts_its_smux_streams_off() {
+    // SYN of stream 1, then data of 10 bytes: the header alone, a part of it, a part of the data.
+    let syn = [1, 0, 0, 0, 1, 0, 0, 0];
+    let data = *b"\x01\x02\x0a\x00\x01\x00\x00\x00half";
+    for cut in [3, 8, 12] {
+        let (mut peer, conn) = duplex(1024);
+        let server = smux::Session::server(conn, smux::Config::default()).unwrap();
+        peer.write_all(&syn).await.unwrap();
+        peer.write_all(&data[..cut]).await.unwrap();
+        let mut stream = server.accept().await.unwrap();
+        drop(peer);
+        let mut buffer = [0; 16];
+        let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer));
+        let error = read.await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{cut}");
+    }
 }
 
 #[tokio::test]
@@ -268,7 +301,6 @@ async fn smux_session_counts_its_streams() {
     let _inbound = server.accept().await.unwrap();
     assert_eq!(server.num_streams(), 1);
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(client.num_streams(), 0);
     assert!(client.can_take_new_request());
     client.close();
@@ -391,7 +423,7 @@ async fn fill(stream: &mut (impl tokio::io::AsyncWrite + Unpin)) -> usize {
     taken
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn h2mux_session_holds_at_most_its_connection_window() {
     const MIB: usize = 1024 * 1024;
     // Queued on the sending side and in the pipe, not held by the receiver.
@@ -641,6 +673,21 @@ async fn an_unpadded_connection_is_refused_when_padding_is_required() {
     drop(client_conn);
 }
 
+/// The padding a request may announce is bounded: no more is read, or waited for.
+#[tokio::test]
+async fn a_request_with_too_much_padding_is_refused() {
+    let length = protocol::MAX_REQUEST_PADDING as u16;
+    for (length, refused) in [(length, false), (length + 1, true)] {
+        let (mut client_conn, server_conn) = duplex(1 << 16);
+        let [high, low] = length.to_be_bytes();
+        let request = [&[1, 0, 1, high, low][..], &vec![0; usize::from(length)]].concat();
+        client_conn.write_all(&request).await.unwrap();
+        let conn = Box::new(server_conn) as Box<dyn AsyncStream>;
+        let accepted = accept_server(conn, &ServerConfig::default()).await;
+        assert_eq!(accepted.is_err(), refused, "{length}");
+    }
+}
+
 #[tokio::test]
 async fn padding_under_a_session_echoes() {
     let (client_conn, server_conn) = duplex(1 << 20);
@@ -758,7 +805,27 @@ async fn a_closed_stream_returns_its_place_in_the_pool() {
     client.reset();
 }
 
-#[tokio::test]
+/// A stream given up while its session cannot take it leaves its place to the next one.
+#[tokio::test(start_paused = true)]
+async fn a_stream_given_up_returns_its_place_in_the_pool() {
+    for protocol in ["smux", "yamux"] {
+        // The pipe takes the session's request and less than a SYN, and nobody reads it.
+        let (client_conn, _peer) = duplex(3);
+        let (dialer, _dialed) = dialer_over(vec![Box::new(client_conn) as Box<dyn AsyncStream>]);
+        let client = Client::new(ClientConfig::new(mux_options(protocol)).unwrap(), dialer);
+        let destination = to(Destination::Domain("example.com".into(), 443));
+        let connect = client.connect_keeping(&destination, true);
+        let connect = tokio::time::timeout(Duration::from_secs(1), connect).await;
+        assert!(
+            connect.is_err(),
+            "{protocol}: opened on a stalled connection"
+        );
+        assert_eq!(client.num_streams(), 0, "{protocol}");
+        client.reset();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn close_idle_closes_a_session_that_emptied() {
     let (client_conn, _peer) = duplex(1 << 20);
     let (dialer, _dialed) = dialer_over(vec![
@@ -891,7 +958,7 @@ async fn a_server_refusal_reaches_the_client_as_an_error() {
 }
 
 use std::io;
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mux_reserves_pending_dials() {
     use ours_mod_mux::{
         client::{Client, ClientConfig},

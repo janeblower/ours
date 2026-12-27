@@ -49,6 +49,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn duplicates_and_stale_counters_are_refused() {
@@ -64,5 +65,46 @@ mod tests {
         assert!(window.accept(20_000_000));
         assert!(!window.accept(10_000));
         assert!(!window.accept(REJECT_AFTER_MESSAGES));
+    }
+
+    /// Against the counters themselves: one is taken once, and not from further back than the
+    /// window reaches, whatever order they come in.
+    #[test]
+    fn counters_are_taken_as_a_set_of_them_would_be() {
+        // xorshift64*: reproducible without a dependency.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |bound: u64| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d) % bound
+        };
+        for start in [0, REJECT_AFTER_MESSAGES - 200_000] {
+            let (mut window, mut seen, mut last) = (Window::default(), HashSet::new(), 0);
+            if start > 0 {
+                assert!(window.accept(start) && seen.insert(start));
+                last = start;
+            }
+            for step in 0..200_000 {
+                let counter = match below(20) {
+                    0 => last.saturating_add(below(3 * WINDOW)),
+                    1 => last.saturating_sub(WINDOW - 2 + below(5)),
+                    2 => last.saturating_sub(below(2 * WINDOW)),
+                    3..=9 => last.saturating_sub(below(200)),
+                    _ => last + below(4),
+                };
+                let new = counter < REJECT_AFTER_MESSAGES
+                    && last.saturating_sub(counter) <= WINDOW
+                    && seen.insert(counter);
+                assert_eq!(
+                    window.accept(counter),
+                    new,
+                    "step {step}: {counter} after {last}"
+                );
+                if new {
+                    last = last.max(counter);
+                }
+            }
+        }
     }
 }

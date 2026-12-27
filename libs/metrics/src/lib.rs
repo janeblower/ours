@@ -324,6 +324,8 @@ mod tests {
 
     #[test]
     fn counts_of_every_thread_are_summed_and_kept_when_it_ends() {
+        add("outbound", "a\"b", 100);
+        assert!(!enabled(), "nothing is counted yet");
         enable("1.0", "abc");
         add("outbound", "a\"b", 2);
         std::thread::spawn(|| add("outbound", "a\"b", 3))

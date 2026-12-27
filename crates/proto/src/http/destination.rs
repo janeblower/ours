@@ -55,11 +55,9 @@ impl Authority {
 }
 
 /// Where a `CONNECT` goes: the authority in the target, else `Host`, as `connectDestination` in
-/// sing-box reads it, with 443 when neither names a port.
+/// sing-box reads it, with 443 when it names no port.
 pub fn connect_destination(request: &Request) -> Result<Destination, String> {
-    let authority = target_authority(&request.target)
-        .filter(|target| target.contains(':'))
-        .unwrap_or(&request.host);
+    let authority = target_authority(&request.target).unwrap_or(&request.host);
     Ok(Authority::parse(authority, CONNECT_DEFAULT_PORT)?.destination())
 }
 
@@ -88,12 +86,9 @@ fn target_authority(target: &str) -> Option<&str> {
         let end = rest.find(['/', '?']).unwrap_or(rest.len());
         return Some(&rest[..end]);
     }
-    // `CONNECT`'s authority form: everything up to the first slash. Without a port there, the
-    // port belongs to `Host`, which `connect_destination` falls back to for the whole authority
-    // when this one names none.
+    // `CONNECT`'s authority form: everything up to the first slash.
     let authority = target.split('/').next().unwrap_or_default();
-    (!authority.is_empty() && !authority.starts_with('?') && authority.contains(':'))
-        .then_some(authority)
+    (!authority.is_empty() && !authority.starts_with('?')).then_some(authority)
 }
 
 #[cfg(test)]
@@ -225,16 +220,14 @@ mod tests {
             connect_destination(&request("example.com:8443", "other.example:9")).unwrap(),
             Destination::Domain("example.com".into(), 8443)
         );
-        // A target with no port falls back to `Host`, port and all.
-        assert_eq!(
-            connect_destination(&request("example.com", "example.com:9")).unwrap(),
-            Destination::Domain("example.com".into(), 9)
-        );
-        // No port in `Host` either: the target's authority is taken, with 443.
-        assert_eq!(
-            connect_destination(&request("example.com", "example.com")).unwrap(),
-            Destination::Domain("example.com".into(), 443)
-        );
+        // Nor is it when the target names no port (RFC 9112, section 3.3): that is 443.
+        for host in ["other.example:9", "example.com", ""] {
+            assert_eq!(
+                connect_destination(&request("example.com", host)).unwrap(),
+                Destination::Domain("example.com".into(), 443),
+                "Host: {host}"
+            );
+        }
     }
 
     #[test]

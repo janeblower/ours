@@ -563,7 +563,7 @@ impl Stream {
                     let len = self.open_at(&cipher, &mut nonce, fixed_len + TAG)?;
                     let fixed = &self.input[start..start + len];
                     check_header(fixed, HEADER_SERVER, self.method.timestamp())?;
-                    if fixed[9..9 + salt_len] > expected_salt[..] {
+                    if fixed[9..9 + salt_len] != expected_salt[..] {
                         return Poll::Ready(Err(invalid(ERR_BAD_SALT)));
                     }
                     // The payload the fixed header announces is a raw chunk: it carries no length
@@ -1295,8 +1295,6 @@ mod tests {
         (sealed, plain)
     }
 
-    /// A read resumes at every split point: whether the conn hands out one byte at a time or a
-    /// whole chunk at once, the same plaintext comes out.
     #[tokio::test]
     async fn an_idle_client_releases_request_and_read_storage() {
         for (name, password) in [
@@ -1405,6 +1403,8 @@ mod tests {
         }
     }
 
+    /// A read resumes at every split point: whether the conn hands out one byte at a time or a
+    /// whole chunk at once, the same plaintext comes out.
     #[tokio::test]
     async fn a_read_resumes_at_every_split_point() {
         for (name, password) in [
@@ -1483,6 +1483,63 @@ mod tests {
         let count = stream.read(&mut seen).await.unwrap();
         assert_eq!(&seen[..count], &plain[..]);
         assert_eq!(stream.read(&mut seen).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn a_header_is_of_its_kind_and_within_30_seconds() {
+        let now = 1_700_000_000u64;
+        let header = |kind: u8, epoch: u64| [&[kind][..], &epoch.to_be_bytes()].concat();
+        for epoch in [now - 30, now, now + 30] {
+            assert!(check_header(&header(HEADER_CLIENT, epoch), HEADER_CLIENT, now).is_ok());
+            assert!(check_header(&header(HEADER_SERVER, epoch), HEADER_CLIENT, now).is_err());
+        }
+        for epoch in [0, now - 31, now + 31, u64::MAX] {
+            let error = check_header(&header(HEADER_CLIENT, epoch), HEADER_CLIENT, now);
+            assert_eq!(error.unwrap_err().to_string(), ERR_BAD_TIMESTAMP, "{epoch}");
+        }
+        assert!(check_header(&header(HEADER_CLIENT, now)[..8], HEADER_CLIENT, now).is_err());
+    }
+
+    /// SIP022: the response names the salt of the request it answers, or a recorded response
+    /// could answer another request.
+    #[tokio::test]
+    async fn a_response_to_another_request_is_refused() {
+        let method = method("2022-blake3-aes-128-gcm", &psk_128());
+        let destination = ours_api::Destination::Socket("127.0.0.1:443".parse().unwrap());
+        for (echoed, accepted) in [(4u8, true), (3, false), (5, false)] {
+            let salt = [6u8; 16];
+            let cipher = method.stream_cipher(method.client_psk(), &salt);
+            let mut nonce = Nonce::new(cipher.nonce_len());
+            let fixed = [
+                &[HEADER_SERVER][..],
+                &method.timestamp().to_be_bytes(),
+                &[echoed; 16],
+                &5u16.to_be_bytes(),
+            ]
+            .concat();
+            let mut response = salt.to_vec();
+            cipher.seal_into(nonce.as_slice(), &mut response, &fixed);
+            nonce.increase();
+            cipher.seal_into(nonce.as_slice(), &mut response, b"reply");
+
+            let (near, mut far) = tokio::io::duplex(1024);
+            far.write_all(&response).await.unwrap();
+            let mut client = Stream::client_with_salt(
+                ours_api::Stream::Boxed(Box::new(near)),
+                method.clone(),
+                &destination,
+                vec![4; 16],
+            )
+            .unwrap();
+            let mut reply = [0; 5];
+            match client.read_exact(&mut reply).await {
+                Ok(_) => assert!(accepted && &reply == b"reply", "salt {echoed} was accepted"),
+                Err(error) => {
+                    assert!(!accepted, "{error}");
+                    assert_eq!(error.to_string(), ERR_BAD_SALT);
+                }
+            }
+        }
     }
 
     /// A server holding the key can seal any response header or chunk length: each prefix of a
@@ -1729,8 +1786,14 @@ mod tests {
             assert!(got_down == down, "{name}: download differs");
             // Two relays, each with a buffer a direction at most, whatever the amount relayed.
             assert!(peak <= 4, "{name}: {peak} relay buffers held at once");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            assert_eq!(pool.in_use(), 0, "{name}: idle relays hold no buffer");
+            let idle = async {
+                while pool.in_use() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), idle)
+                .await
+                .unwrap_or_else(|_| panic!("{name}: idle relays hold a buffer"));
             // Sampling may never catch a buffer held when writes never wait; one came back here.
             assert!(pool.cached() > 0, "{name}: the relays took no jumbo buffer");
         }

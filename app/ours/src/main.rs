@@ -581,8 +581,9 @@ fn run_instance(args: &Args, options: &Config, loaded: &Loaded) -> Result<(), St
                 // that their servers changed.
                 let mut subscription_changes = subscriptions::changes(&instance);
                 let mut changed = changes(args)?;
-                let mut admin_requests = match &listening { Some(addr) => Some(ui::listen(addr, &admin_of(options).users).await?), None => None };
+                // Before its address is told: it shows every connection made from then on.
                 let mut dashboard = if listening.is_some() { Some(ui::State::new(&running, saved_file(args), &instance)?) } else { None };
+                let mut admin_requests = match &listening { Some(addr) => Some(ui::listen(addr, &admin_of(options).users).await?), None => None };
                 info!("ours started ({:.2}s, {} threads)", started.elapsed().as_secs_f64(), runtime.shards().len());
                 notify_ready();
                 loop {

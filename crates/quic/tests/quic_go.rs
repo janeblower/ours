@@ -385,15 +385,19 @@ async fn ours() -> Flight {
         ours_quic::connect(socket, relay_address, client, "example.com", false)
             .await
             .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    connection.close(0u32.into(), b"");
+    // What the test compares: up to the client's answer to the server's flight.
     let mut flight = Flight::default();
-    while let Ok((from_client, datagram)) = sent.try_recv() {
+    while flight.client.len() < 3 || flight.server.len() < 2 {
+        let (from_client, datagram) = tokio::time::timeout(Duration::from_secs(10), sent.recv())
+            .await
+            .expect("the handshake goes on")
+            .unwrap();
         match from_client {
             true => flight.client.push(datagram),
             false => flight.server.push(datagram),
         }
     }
+    connection.close(0u32.into(), b"");
     flight
 }
 

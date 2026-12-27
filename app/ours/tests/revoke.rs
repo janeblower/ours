@@ -412,7 +412,7 @@ fn echoes(stream: &mut TcpStream, first: bool, timeout: Duration) -> bool {
 struct Associate {
     socket: UdpSocket,
     to: SocketAddr,
-    _control: TcpStream,
+    control: TcpStream,
 }
 
 impl Associate {
@@ -423,14 +423,17 @@ impl Associate {
         let relay = SocketAddr::from(([127, 0, 0, 1], u16::from_be_bytes([reply[8], reply[9]])));
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.connect(relay).unwrap();
+        control.set_nonblocking(true).unwrap();
         Associate {
             socket,
             to,
-            _control: control,
+            control,
         }
     }
 
     /// Whether a packet comes back within `timeout`; sent again meanwhile, as UDP may lose it.
+    /// The relay ends with the control connection, and no packet goes there from then on: the port
+    /// may already be the relay of another test, which would take this for its client and answer.
     fn echoes(&self, timeout: Duration) -> bool {
         let mut packet = request(0, self.to);
         packet[0] = 0;
@@ -439,7 +442,11 @@ impl Associate {
             .set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        let open = || {
+            let read = self.control.peek(&mut [0]);
+            matches!(read, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        };
+        while Instant::now() < deadline && open() {
             let _ = self.socket.send(&packet);
             let mut got = [0; 2048];
             if let Ok(size) = self.socket.recv(&mut got)

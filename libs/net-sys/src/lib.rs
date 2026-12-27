@@ -1082,18 +1082,35 @@ mod tests {
         assert_eq!(check_tcp_congestion("reno"), Ok(()));
     }
 
+    /// Shards share a port with `SO_REUSEPORT`, and so could another process: the check must see
+    /// a holder the listener's own bind would not.
     #[test]
-    fn brutal_params_match_the_kernel_struct() {
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        if congestion_listed(
-            "brutal",
-            &std::fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control")
-                .unwrap_or_default(),
-        )
-        .is_err()
-        {
-            let error = set_tcp_brutal(&socket, 1 << 20).unwrap_err().to_string();
-            assert!(error.contains("tcp-brutal kernel module"), "{error}");
+    fn a_port_shared_by_its_holder_is_not_free() {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        for (tcp, kind) in [(true, Type::STREAM), (false, Type::DGRAM)] {
+            let options = SocketOptions::default();
+            assert!(check_free(addr, tcp, &options).is_ok());
+            let holder = Socket::new(Domain::IPV4, kind, None).unwrap();
+            holder.set_reuse_port(true).unwrap();
+            holder.set_reuse_address(true).unwrap();
+            holder.bind(&addr.into()).unwrap();
+            if tcp {
+                holder.listen(1).unwrap();
+            }
+            let taken = holder.local_addr().unwrap().as_socket().unwrap();
+            let error = check_free(taken, tcp, &options).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{error}");
         }
+    }
+
+    #[test]
+    fn brutal_without_its_module_says_what_to_install() {
+        if check_tcp_congestion("brutal").is_ok() {
+            eprintln!("the tcp-brutal module is loaded");
+            return;
+        }
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let error = set_tcp_brutal(&socket, 1 << 20).unwrap_err().to_string();
+        assert!(error.contains("tcp-brutal kernel module"), "{error}");
     }
 }

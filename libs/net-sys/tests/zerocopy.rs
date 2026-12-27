@@ -124,6 +124,17 @@ async fn partial_tcp_write_keeps_immutable_owner_across_sender_cancellation() {
         expected.len()
     );
 }
+/// Waits until the runtime saw the completion notice of a send, as write-closed.
+async fn notice_seen(socket: &tokio::net::TcpStream) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(socket.ready(tokio::io::Interest::WRITABLE).await.unwrap()).is_write_closed() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the notice was not seen as write-closed");
+}
+
 /// After a completion notice tokio reports a full socket as writable; `Writable` must wait for
 /// room instead of spinning through the task's budget.
 #[tokio::test(flavor = "current_thread")]
@@ -146,12 +157,7 @@ async fn a_full_socket_waits_after_a_completion_notice() {
         .unwrap();
     assert_eq!(sent, data.len());
     // Lets the runtime poll the notice's EPOLLERR, as it does between a relay's writes.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let ready = socket.ready(tokio::io::Interest::WRITABLE).await.unwrap();
-    assert!(
-        ready.is_write_closed(),
-        "the notice was not seen as write-closed: {ready:?}"
-    );
+    notice_seen(&socket).await;
     ours_sys::recvmsg(
         &socket,
         &mut [0],
@@ -195,7 +201,7 @@ async fn a_full_socket_waits_with_a_notice_queued() {
         .unwrap();
     assert_eq!(sent, data.len());
     std::io::Read::read_exact(&mut peer, &mut vec![0; data.len()]).unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    notice_seen(&socket).await;
     let filler = vec![2u8; 64 * 1024];
     let mut writable = Writable::default();
     // The second round sees what the runtime learned meanwhile of the registration it waits on.

@@ -642,9 +642,9 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_errno_is_the_dump_s_failure() {
-        let error = io::Error::from_raw_os_error(1);
-        assert_eq!(error.raw_os_error(), Some(1));
+    fn an_errno_is_the_first_four_bytes_of_an_error() {
         assert_eq!(errno_of(&(-1i32).to_ne_bytes()), Some(-1));
+        assert_eq!(errno_of(&[0; 20]), Some(0));
+        assert_eq!(errno_of(&[0; 3]), None);
     }
 }

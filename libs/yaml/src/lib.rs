@@ -2,6 +2,7 @@
 //! Clash configurations are read by [`clash`].
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
 use ours_json::{Member, Node, Number, Span, Value};
@@ -102,6 +103,10 @@ pub mod clash;
 /// Deeper than any configuration, and shallow enough for a 2 MiB thread stack in a debug build:
 /// reading recurses once per level, and so does whatever takes the tree.
 const MAX_DEPTH: usize = 128;
+
+/// Up to this many keys a mapping is searched for a repeated one as it is: a table of its keys
+/// would copy each of them.
+const SCANNED_KEYS: usize = 32;
 
 /// Parses one YAML document. An empty document is `null`.
 pub fn parse(source: &str) -> Result<Node, Error> {
@@ -300,6 +305,7 @@ impl<'a> Reader<'a> {
                 self.plain_only(span, anchor, tag.is_some())?;
                 self.enter(span)?;
                 let mut members: Vec<Member> = Vec::new();
+                let mut keys: HashMap<String, Span> = HashMap::new();
                 loop {
                     let (event, key_span) = self.next()?;
                     let key = match event {
@@ -323,9 +329,18 @@ impl<'a> Reader<'a> {
                         _ => return Err(self.error(key_span, "a key must be a string")),
                     };
                     let key_span = self.offsets.span(key_span);
-                    if let Some(first) = members.iter().find(|member| member.key == key) {
+                    let first = if members.len() < SCANNED_KEYS {
+                        let same = members.iter().find(|member| member.key == key);
+                        same.map(|member| member.key_span)
+                    } else {
+                        if keys.is_empty() {
+                            keys.extend(members.iter().map(|m| (m.key.clone(), m.key_span)));
+                        }
+                        keys.insert(key.clone(), key_span)
+                    };
+                    if let Some(first) = first {
                         return Err(Error::at_span(key_span, format!("repeated key `{key}`"))
-                            .first_at(first.key_span));
+                            .first_at(first));
                     }
                     let (event, value_span) = self.next()?;
                     let mut value = self.node(event, value_span)?;
@@ -521,19 +536,54 @@ mod tests {
         }
     }
 
+    /// Nanoseconds this thread ran, which other load on the machine does not stretch.
+    fn cpu_time() -> u64 {
+        let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+        stat.split(' ').next().unwrap().parse().unwrap()
+    }
+
     #[test]
     fn lists_on_one_line_parse_in_linear_time() {
-        let elapsed = |separator: &str| {
+        let spent = |separator: &str| {
             let text = format!("[{}]", vec!["{k: [1]}"; 100_000].join(separator));
-            let start = std::time::Instant::now();
+            let start = cpu_time();
             assert!(parse(&text).is_ok());
-            start.elapsed()
+            cpu_time() - start
         };
-        let (lines, one_line) = (elapsed(",\n"), elapsed(", "));
+        let (lines, one_line) = (spent(",\n"), spent(", "));
         assert!(
             one_line < lines * 3,
-            "one line: {one_line:?}, a line each: {lines:?}"
+            "one line: {one_line} ns, a line each: {lines} ns"
         );
+    }
+
+    /// A subscription is another's to write: a mapping of many keys must not hold a thread for
+    /// the square of them.
+    #[test]
+    fn mappings_of_many_keys_parse_in_linear_time() {
+        const KEYS: usize = 30_000;
+        let lines = |line: &dyn Fn(usize) -> String| (0..KEYS).map(line).collect::<String>();
+        let apart = lines(&|n| format!("- k{n}: 1\n"));
+        let together = lines(&|n| format!("k{n}: 1\n"));
+        let repeated = together.clone() + &lines(&|n| format!("k{}: 2\n", n % 2));
+        let merged = format!(
+            "m: &m\n{}x:\n  <<: *m\n  a: 1\n",
+            lines(&|n| format!("  k{n}: 1\n"))
+        );
+        let spent = |parses: &dyn Fn() -> bool| {
+            let start = cpu_time();
+            assert!(parses());
+            cpu_time() - start
+        };
+        let native = |text: &str| spent(&|| parse(text).is_ok());
+        let clash = |text: &str| spent(&|| clash::parse(text).is_ok());
+        let (many, one) = (native(&apart), native(&together));
+        assert!(one < many * 4, "{one} ns, a mapping each: {many} ns");
+        let many = clash(&apart);
+        for text in [&together, &repeated, &merged] {
+            let one = clash(text);
+            assert!(one < many * 4, "{one} ns, a mapping each: {many} ns");
+        }
     }
 
     #[test]
@@ -570,6 +620,27 @@ mod tests {
             error("a: 1\nb:\n  c: 2\na: 3\n"),
             "4:1: repeated key `a` (first at 1:1)"
         );
+        // The same past the keys searched without a table, whichever of them is repeated.
+        let keys = |count: usize| {
+            (1..=count)
+                .map(|n| format!("k{n}: 1\n"))
+                .collect::<String>()
+        };
+        for (count, repeated) in [
+            (SCANNED_KEYS - 1, 1),
+            (SCANNED_KEYS, 1),
+            (SCANNED_KEYS, SCANNED_KEYS),
+            (SCANNED_KEYS + 1, 1),
+            (SCANNED_KEYS + 1, SCANNED_KEYS + 1),
+        ] {
+            assert_eq!(
+                error(&format!("{}k{repeated}: 2\n", keys(count))),
+                format!(
+                    "{}:1: repeated key `k{repeated}` (first at {repeated}:1)",
+                    count + 1
+                )
+            );
+        }
         assert_eq!(
             error("a: &x 1\n"),
             "1:4: anchors are not allowed: use `defaults` for repeated values"

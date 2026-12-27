@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 FORBIDDEN_NAMES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "HANDOFF.md", ".DS_Store"}
-FORBIDDEN_DIRS = {"__pycache__", ".claude", "target", "node_modules", "superpowers",
+FORBIDDEN_DIRS = {"__pycache__", ".claude", "target", "node_modules", ".lake", "superpowers",
                   "REVIEW.d", "AUDIT.d"}
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".log", ".orig", ".rej", ".swp"}
 # Working notes of reviews and audits, kept next to a checkout by hand.

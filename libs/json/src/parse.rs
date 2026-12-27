@@ -506,6 +506,35 @@ mod tests {
         assert_eq!(members[0].value.span.line_column(source), (2, 8));
     }
 
+    /// Worded and placed as Go's scanner reports them.
+    #[test]
+    fn errors_say_what_and_where() {
+        for (source, offset, message) in [
+            ("[1 2]", 3, "invalid character '2' after array element"),
+            ("{\"a\" 1}", 5, "invalid character '1' after object key"),
+            (
+                "{\"a\": 1 \"b\"}",
+                8,
+                "invalid character '\"' after object key:value pair",
+            ),
+            ("{} x", 3, "invalid character 'x' after top-level value"),
+            (
+                "tru]",
+                3,
+                "invalid character ']' in literal true (expecting 'e')",
+            ),
+            (
+                "{\"a\":}",
+                5,
+                "invalid character '}' looking for beginning of value",
+            ),
+            ("[1,", 3, "unexpected end of JSON input"),
+        ] {
+            let error = parse(source.as_bytes()).unwrap_err();
+            assert_eq!((error.offset, &error.message[..]), (offset, message));
+        }
+    }
+
     #[test]
     fn depth_limit() {
         let deep = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);

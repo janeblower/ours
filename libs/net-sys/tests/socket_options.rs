@@ -45,21 +45,27 @@ async fn tcp_ignores_udp_fragment() {
 }
 
 /// A mark the process may not set names the capabilities it needs.
-#[tokio::test]
-async fn refused_mark_names_its_capabilities() {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let caps = status
-        .lines()
-        .find_map(|line| line.strip_prefix("CapEff:"))
-        .unwrap();
-    if u64::from_str_radix(caps.trim(), 16).unwrap() != 0 {
-        return;
-    }
-    let options = SocketOptions {
-        routing_mark: 5,
-        ..Default::default()
-    };
-    let error = ours_net_sys::bind_udp_in(&options, None, Some(Family::V4)).unwrap_err();
+#[test]
+fn refused_mark_names_its_capabilities() {
+    // Capabilities are a thread's own.
+    let error = std::thread::spawn(|| {
+        use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+        let mut sets = capabilities(None).unwrap();
+        sets.effective = CapabilitySet::empty();
+        set_capabilities(None, sets).unwrap();
+        let options = SocketOptions {
+            routing_mark: 5,
+            ..Default::default()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        ours_net_sys::bind_udp_in(&options, None, Some(Family::V4)).unwrap_err()
+    })
+    .join()
+    .unwrap();
     assert!(
         error.kind() == std::io::ErrorKind::PermissionDenied
             && error

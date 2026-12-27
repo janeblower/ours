@@ -363,6 +363,7 @@ impl Dispatcher {
         self.reconsider(&routing, &CutUsers::default(), Some(tag))
     }
 
+    /// Judges every connection by `routing`.
     fn reconsider(
         &self,
         routing: &Routing,
@@ -371,7 +372,8 @@ impl Dispatcher {
     ) -> (usize, usize) {
         let (mut closed, mut kept) = (0, 0);
         self.tracker.for_each(|connection| {
-            if connection.is_closing() {
+            // Of a routing replaced since, the reload that replaced it judges by the new one.
+            if connection.is_closing() || !std::ptr::eq(&**self.routing.load(), routing) {
                 return;
             }
             match routing.changes(&connection.metadata, &connection.outbound, cut, rule_set) {
@@ -400,7 +402,7 @@ impl Dispatcher {
     /// Walks the rules, sniffing as they say, until an outbound is picked, then shows the
     /// connection in the tracker with it. If the routing is replaced meanwhile, walks the new one,
     /// keeping what was sniffed. `Err` says the connection is to be closed: rejected, or its
-    /// outbound missing.
+    /// outbound missing. Modelled, with [`Self::reconsider`], in formal/tla/Reload.tla.
     async fn route(
         &self,
         mut metadata: Metadata,
@@ -2859,6 +2861,64 @@ mod fake_hold_tests {
         assert_eq!(shown, ("failed".to_string(), refused));
     }
 
+    /// Access lost after the inbound let the connection in: it is refused before any outbound
+    /// is asked, whatever carries it.
+    #[tokio::test]
+    async fn a_connection_of_a_user_who_is_gone_is_refused() {
+        for (network, revoked) in [
+            (Network::Tcp, false),
+            (Network::Tcp, true),
+            (Network::Udp, false),
+            (Network::Udp, true),
+        ] {
+            let dispatcher = Dispatcher::new(Routing {
+                rules: Arc::new(NoRules),
+                outbounds: Default::default(),
+                default: Arc::new(Silent),
+                policies: Default::default(),
+                dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+                host: None,
+                inbounds: Default::default(),
+                veto: None,
+                half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+            });
+            let monitor = dispatcher.tracker().enable_monitor();
+            let mut metadata = to_site();
+            metadata.network = network;
+            let access = Access::default();
+            metadata.set_user(Some("alice".into()), access.clone());
+            if revoked {
+                access.revoke();
+            }
+            let (_client, inbound) = tokio::io::duplex(64);
+            match network {
+                Network::Tcp => {
+                    dispatcher.route_stream(Stream::Boxed(Box::new(inbound)), metadata);
+                }
+                _ => dispatcher.route_packet(
+                    Box::new(Watched(Arc::default())),
+                    metadata,
+                    Duration::from_secs(60),
+                ),
+            }
+            let shown = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(sample) = monitor.snapshot().into_iter().find(|s| match revoked {
+                        true => s.closed,
+                        false => !s.chain.is_empty(),
+                    }) {
+                        return (sample.state, sample.reason);
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the connection is decided");
+            let gone = shown == ("rejected".to_string(), "its user is gone".to_string());
+            assert_eq!(gone, revoked, "{network:?}: {shown:?}");
+        }
+    }
+
     #[test]
     fn a_destination_that_refuses_is_not_an_error_of_the_outbound() {
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
@@ -3077,5 +3137,39 @@ mod fake_hold_tests {
             None,
             "a destination may not answer"
         );
+    }
+
+    /// A rule-set's sweep that began before a reload judges nothing the reload judged since: by
+    /// the replaced routing it would send a flow back to an outbound that is about to close.
+    #[tokio::test]
+    async fn a_sweep_by_a_replaced_routing_leaves_the_connections_alone() {
+        let outbounds: [Arc<dyn Outbound>; 2] = [Arc::new(Silent), Arc::new(Silent)];
+        let routing = |outbound: &Arc<dyn Outbound>| Routing {
+            rules: Arc::new(NoRules),
+            outbounds: Default::default(),
+            default: Arc::clone(outbound),
+            policies: Default::default(),
+            dns: Arc::new(Pool(Arc::new(AtomicUsize::new(0)))),
+            host: None,
+            inbounds: Default::default(),
+            veto: None,
+            half_close_timeout: ours_api::dispatch::HALF_CLOSE_TIMEOUT,
+        };
+        let dispatcher = Dispatcher::new(routing(&outbounds[0]));
+        let mut metadata = to_site();
+        metadata.network = Network::Udp;
+        let flow = Box::new(Watched(Arc::default()));
+        dispatcher.route_packet(flow, metadata, Duration::from_secs(60));
+        while dispatcher.tracker().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let replaced = dispatcher.routing.load_full();
+        dispatcher.switch(routing(&outbounds[1]));
+        let cut = CutUsers::default();
+        assert_eq!(dispatcher.settle(&cut), (0, 1));
+        assert_eq!(dispatcher.reconsider(&replaced, &cut, None), (0, 0));
+        dispatcher
+            .tracker()
+            .for_each(|flow| assert!(Arc::ptr_eq(&flow.outbound, &outbounds[1])));
     }
 }

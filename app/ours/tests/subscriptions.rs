@@ -27,6 +27,7 @@ struct Server {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
+    accepting: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -38,7 +39,7 @@ impl Server {
         let accepted = Arc::new(AtomicUsize::new(0));
         let handle = Arc::new(handle);
         let (stopping, counting) = (Arc::clone(&stop), Arc::clone(&accepted));
-        std::thread::spawn(move || {
+        let accepting = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -55,13 +56,18 @@ impl Server {
             address,
             stop,
             accepted,
+            accepting: Some(accepting),
         }
     }
 }
 
 impl Drop for Server {
+    /// Nobody listens on the port once this returns.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(accepting) = self.accepting.take() {
+            let _ = accepting.join();
+        }
     }
 }
 
@@ -340,7 +346,6 @@ cache:
 
     // Without the panel, the servers come from the cache file.
     panel.take();
-    std::thread::sleep(Duration::from_millis(50));
     let running = Running::start(&config, api);
     let listed = running.wait("the servers from the cache", |listed| {
         listed.contains("\"panel/B\"") && listed.contains("\"error\"")
@@ -506,7 +511,6 @@ cache:
     drop(running);
 
     panel.take();
-    std::thread::sleep(Duration::from_millis(50));
     let running = Running::start(&config, api);
     running.wait("the servers from the cache", |listed| {
         listed.contains("\"panel/A\"") && listed.contains("\"panel/B\"")

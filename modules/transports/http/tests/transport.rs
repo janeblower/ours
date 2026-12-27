@@ -410,18 +410,23 @@ fn session_modes() {
     }
 }
 
-/// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.
-async fn answer(stream: &mut Stream) -> String {
+/// What came back until the peer stopped for a moment after as much as `want`, with the `Date`
+/// value as `<date>`.
+async fn answer(stream: &mut Stream, want: &str) -> String {
+    // A date is 29 bytes.
+    let length = want.len() + 23 * want.matches("<date>").count();
     let mut got = Vec::new();
     let mut chunk = [0; 4096];
-    while let Ok(Ok(n)) =
-        tokio::time::timeout(Duration::from_millis(200), stream.read(&mut chunk)).await
-    {
-        if n == 0 {
-            got.extend_from_slice(b"<closed>");
-            break;
+    loop {
+        let wait = Duration::from_millis(if got.len() < length { 5000 } else { 200 });
+        match tokio::time::timeout(wait, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => {
+                got.extend_from_slice(b"<closed>");
+                break;
+            }
+            Ok(Ok(n)) => got.extend_from_slice(&chunk[..n]),
+            _ => break,
         }
-        got.extend_from_slice(&chunk[..n]);
     }
     let text = String::from_utf8(got).unwrap();
     let mut parts = text.split("Date: ");
@@ -455,11 +460,9 @@ async fn h1_answers_as_go_does() {
             .unwrap()
     });
     client.write_all(b"GET / HTTP/1.1\r\nHost: foo\r\n\r\nPUT /tunnel HTTP/1.1\r\nHost: foo\r\nContent-Length: 4\r\n\r\nbody").await.unwrap();
-    assert_eq!(
-        answer(&mut client).await,
-        "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n\
-         HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nX-Served-By: edge\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\n\r\n"
-    );
+    let want = "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n\
+         HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nX-Served-By: edge\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\n\r\n";
+    assert_eq!(answer(&mut client, want).await, want);
     let mut body = [0; 4];
     task.await
         .unwrap()
@@ -532,8 +535,17 @@ async fn h2_wrong_paths_do_not_hold_the_first_request_deadline() {
             let Ok((response, _stream)) = sender.send_request(&wrong, true) else {
                 return;
             };
-            let response = response.await.unwrap();
-            assert_eq!(response.get_str(":status"), Some("404"));
+            match response.await {
+                Ok(response) => assert_eq!(response.get_str(":status"), Some("404")),
+                // On its way when the server gave up, which took no more streams.
+                Err(error) => {
+                    assert_eq!(
+                        error,
+                        ours_h2::Error::Stream(ours_h2::Reason::REFUSED_STREAM)
+                    );
+                    assert!(sender.goaway_reason().is_some());
+                }
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })

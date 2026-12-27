@@ -1099,15 +1099,21 @@ mod tests {
 
     #[tokio::test]
     async fn an_oversized_frame_header_is_refused_before_its_body() {
-        let (mut conn, mut peer) = pair().await;
-        let mut header = Vec::new();
-        encode_header(true, OP_BINARY, None, MAX_FRAME + 1, &mut header);
-        peer.write_all(&header).await.unwrap();
-        let mut read = vec![0u8; 4];
-        assert_eq!(
-            conn.read(&mut read).await.unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
+        for (length, taken) in [(32 << 20, true), ((32 << 20) + 1, false)] {
+            let (mut conn, mut peer) = pair().await;
+            let mut bytes = Vec::new();
+            encode_header(true, OP_BINARY, Some([0; 4]), length, &mut bytes);
+            bytes.push(b'x');
+            peer.write_all(&bytes).await.unwrap();
+            let read = conn.read(&mut [0u8; 4]).await;
+            match taken {
+                true => assert_eq!(read.unwrap(), 1, "{length} bytes"),
+                false => {
+                    let error = read.unwrap_err().to_string();
+                    assert!(error.contains("over the message limit"), "{error}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -1218,6 +1224,58 @@ mod tests {
         assert_eq!(answers, [0x8a, 0x01, b'p', 0x88, 0x02, 0x03, 0xe8]);
     }
 
+    /// Reads by ranges end as copying reads do: payload before a bad frame comes first and the
+    /// error after it, and only an end between frames is an end of the stream.
+    #[tokio::test]
+    async fn reads_by_ranges_tell_a_cut_or_bad_stream_from_an_end() {
+        use ours_testkit::forms::{Reads, Writes, stream};
+        let good = frame_bytes(OP_BINARY, true, b"good", Some([1, 2, 3, 4]));
+        let bad = frame_bytes(OP_BINARY, true, b"bad", None);
+        let half = |cut: usize| [&good[..], &good[..cut]].concat();
+        for (name, wire, payload, ending) in [
+            ("an end between frames", good.clone(), "good", None),
+            (
+                "an unmasked frame",
+                [&good[..], &bad].concat(),
+                "good",
+                Some(io::ErrorKind::InvalidData),
+            ),
+            (
+                "a cut header",
+                half(3),
+                "good",
+                Some(io::ErrorKind::UnexpectedEof),
+            ),
+            (
+                "a cut payload",
+                half(good.len() - 1),
+                "goodgoo",
+                Some(io::ErrorKind::UnexpectedEof),
+            ),
+        ] {
+            let (inner, mut peer, _) = stream(Reads::Ranges, Writes::Copy, 1 << 16);
+            let mut conn = Conn::new(inner, Vec::new(), Side::Server);
+            peer.write_all(&wire).await.unwrap();
+            drop(peer);
+            let mut got = Vec::new();
+            let mut buf = vec![0u8; 4096];
+            let ended = loop {
+                let mut ranges = Vec::new();
+                let read =
+                    std::future::poll_fn(|cx| conn.poll_read_ranges(cx, &mut buf, &mut ranges));
+                match read.await {
+                    Ok(0) => break None,
+                    Ok(_) => ranges
+                        .iter()
+                        .for_each(|range| got.extend_from_slice(&buf[range.clone()])),
+                    Err(error) => break Some(error.kind()),
+                }
+            };
+            assert_eq!(std::str::from_utf8(&got).unwrap(), payload, "{name}");
+            assert_eq!(ended, ending, "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn put_back_data_is_read_before_frames() {
         let (mut server, mut peer) = pair().await;
@@ -1262,6 +1320,28 @@ mod tests {
             wire == sent.concat(),
             "a frame on the wire is not its write's"
         );
+    }
+
+    /// A write takes its frame before the stream below has taken it whole: the flush sends the
+    /// rest, with nothing written after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_flush_sends_the_rest_of_a_frame() {
+        let (mut client, server) = tokio::io::duplex(64);
+        let mut conn = Conn::new(Stream::Boxed(Box::new(server)), Vec::new(), Side::Server);
+        let written = conn.write(&[7u8; 4096]).await.unwrap();
+        assert_eq!(written, 4096);
+        let expected = frame_bytes(OP_BINARY, true, &[7u8; 4096], None);
+        let mut wire = vec![0; expected.len()];
+        let (flushed, read) = tokio::join!(
+            conn.flush(),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                client.read_exact(&mut wire)
+            )
+        );
+        flushed.unwrap();
+        read.expect("the frame arrives whole").unwrap();
+        assert!(wire == expected, "the frame differs from what was written");
     }
 
     fn futures_poll<F: std::future::Future + Unpin>(future: F) -> Option<F::Output> {

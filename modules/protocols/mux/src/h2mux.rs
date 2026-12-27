@@ -74,7 +74,8 @@ impl Session {
             incoming: Mutex::new(incoming),
         });
         let shared = Arc::clone(&session.shared);
-        let task = ours_api::task::spawn(async move {
+        let closing = Arc::clone(&session.shared);
+        let serving = async move {
             let mut connection = ours_h2::server::handshake(
                 Io(ours_api::Stream::Boxed(Box::new(conn))),
                 config(4 * 1024 * 1024),
@@ -94,6 +95,9 @@ impl Session {
                 }
             }
             shared.closed.store(true, Ordering::Release);
+        };
+        let task = crate::spawn_session(false, serving, move || {
+            closing.closed.store(true, Ordering::Release);
         });
         *lock(&session.shared.task) = Some(task.abort_handle());
         session

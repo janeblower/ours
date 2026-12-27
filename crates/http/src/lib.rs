@@ -776,6 +776,29 @@ mod tests {
         }
     }
 
+    /// Where a redirect goes with the caller's headers, a token among them.
+    #[test]
+    fn headers_follow_a_redirect_only_to_the_same_site_and_no_less_securely() {
+        for (from, to, away) in [
+            ("https://a.example/x", "https://a.example/y", false),
+            ("https://a.example/", "https://A.Example:8443/", false),
+            ("https://a.example/", "https://www.a.example/", false),
+            ("http://a.example/", "https://a.example/", false),
+            ("http://a.example/", "http://a.example/", false),
+            ("https://a.example/", "http://a.example/", true),
+            ("https://a.example/", "http://www.a.example/", true),
+            ("https://a.example/", "https://bada.example/", true),
+            ("https://a.example/", "https://a.example.org/", true),
+            ("https://www.a.example/", "https://a.example/", true),
+        ] {
+            assert_eq!(
+                moved_away(&Url::parse(from).unwrap(), &Url::parse(to).unwrap()),
+                away,
+                "{from} to {to}"
+            );
+        }
+    }
+
     #[test]
     fn text_addresses_read_as_pinned() {
         harness::check_text(

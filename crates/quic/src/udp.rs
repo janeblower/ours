@@ -448,6 +448,23 @@ mod tests {
         assert!(new.try_recv().is_ok(), "the new flow lost its session");
     }
 
+    /// A flow that kept its place once over would leave a peer none after [`MAX_FLOWS`] of them.
+    #[test]
+    fn a_flow_that_ended_frees_its_place_and_a_removed_one_ends() {
+        use mpsc::error::TryRecvError;
+        let sessions = Sessions::new(true);
+        let mut over = flow(&sessions, 1);
+        sessions.release(1, &mut over);
+        assert!(sessions.lock().flows.is_empty(), "the flow kept its place");
+
+        let (mut removed, mut other) = (flow(&sessions, 2), flow(&sessions, 3));
+        sessions.remove(2);
+        assert_eq!(removed.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(other.try_recv(), Err(TryRecvError::Empty));
+        sessions.clear();
+        assert_eq!(other.try_recv(), Err(TryRecvError::Disconnected));
+    }
+
     #[test]
     fn fragments_of_no_flow_are_not_kept() {
         let sessions = Sessions::new(false);

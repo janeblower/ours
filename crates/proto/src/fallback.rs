@@ -351,6 +351,18 @@ mod tests {
 
     #[test]
     fn rules_are_checked() {
+        let both = FallbackOptions {
+            xver: 2,
+            ..rule("", "", "/", "192.0.2.1")
+        };
+        let fallbacks = Fallbacks::new(&[both]).unwrap().unwrap();
+        assert_eq!(
+            fallbacks.select("", "", b"GET / HTTP/1.1\r\n\r\n"),
+            Some(&Target {
+                destination: Destination::Socket("192.0.2.1:80".parse().unwrap()),
+                xver: 2
+            })
+        );
         assert_eq!(Fallbacks::new(&[]).unwrap().map(|_| ()), None);
         assert_eq!(
             Fallbacks::new(&[rule("", "", "ws", "a")]).unwrap_err(),
@@ -376,6 +388,19 @@ mod tests {
         assert_eq!(request_path(b"OPTIONS /x HTTP/1.1\r\n\r\n"), Some("/x"));
         assert_eq!(request_path(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), None);
         assert_eq!(request_path(b"GET /"), None);
+        // The method takes eight bytes at most, and the path ends within the first 64.
+        assert_eq!(request_path(b"PROPFIND / HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(request_path(b"GET / HTTP/1.1\r\n\r\n"), Some("/"));
+        assert_eq!(request_path(b"GET / HTTP/1.1\r\n\r"), None, "17 bytes");
+        for (length, found) in [(59, true), (60, false)] {
+            let path = format!("/{}", "a".repeat(length - 1));
+            let request = format!("GET {path} HTTP/1.1\r\n\r\n");
+            let expected = found.then_some(&*path);
+            assert_eq!(request_path(request.as_bytes()), expected, "{length}");
+        }
+        for request in ["GET /a\r\nHost: a b\r\n\r\n", "GET /a\nHost: a b\r\n\r\n"] {
+            assert_eq!(request_path(request.as_bytes()), None, "{request:?}");
+        }
     }
 
     #[test]
@@ -405,9 +430,24 @@ mod tests {
             proxy_header(1, v6, "[2001:db8::2]:443".parse().unwrap()),
             b"PROXY TCP6 2001:db8::1 2001:db8::2 5000 443\r\n"
         );
+        let (prefix, zeroes) = ([0x20, 1, 0xd, 0xb8], [0; 11]);
         assert_eq!(
-            proxy_header(2, v6, "[2001:db8::2]:443".parse().unwrap()).len(),
-            16 + 36
+            proxy_header(2, v6, "[2001:db8::2]:443".parse().unwrap()),
+            [
+                &b"\r\n\r\n\0\r\nQUIT\n\x21\x21\x00\x24"[..],
+                &prefix,
+                &zeroes,
+                &[1],
+                &prefix,
+                &zeroes,
+                &[2, 0x13, 0x88, 0x01, 0xbb],
+            ]
+            .concat()
+        );
+        assert_eq!(
+            proxy_header(1, source, "[2001:db8::2]:443".parse().unwrap()),
+            b"PROXY TCP6 ::ffff:192.0.2.1 2001:db8::2 5000 443\r\n",
+            "both of one family"
         );
     }
 }

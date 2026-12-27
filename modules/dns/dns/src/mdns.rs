@@ -494,7 +494,7 @@ mod tests {
         let record = Record {
             name,
             rtype: TYPE_A,
-            class: 1 | CLASS_TOP_BIT,
+            class: 0x8001,
             ttl: 120,
             data: vec![192, 0, 2, 7],
         };
@@ -513,5 +513,51 @@ mod tests {
             ..record
         });
         assert!(!valid_response(&unrelated, &question));
+    }
+
+    #[test]
+    fn only_a_successful_response_to_the_question_is_taken() {
+        let question = |name: &str| Question::new(Name::parse(name).unwrap(), TYPE_A);
+        let asked = question("printer.local");
+        // One without records echoes the question, whose class may ask for a unicast answer.
+        let echo = Question {
+            qclass: 0x8001,
+            ..question("Printer.local")
+        };
+        assert_eq!(stripped(&echo).qclass, 1);
+        let taken = |response: &Message| valid_response(response, &asked);
+        assert!(taken(&answer(0, echo.clone())));
+        assert!(!taken(&answer(0, question("other.local"))));
+        let mut query = answer(0, echo.clone());
+        query.set_response(false);
+        assert!(!taken(&query), "a query is no response");
+        let mut failed = answer(0, echo);
+        failed.set_rcode(crate::message::RCODE_NAME_ERROR);
+        assert!(!taken(&failed));
+    }
+
+    #[test]
+    fn a_link_is_told_by_its_prefix() {
+        let on = |network: &str, prefix, address: &str| {
+            contains(network.parse().unwrap(), prefix, address.parse().unwrap())
+        };
+        for (network, prefix, address, inside) in [
+            ("192.0.2.10", 24, "192.0.2.255", true),
+            ("192.0.2.10", 24, "192.0.3.1", false),
+            ("192.0.2.10", 32, "192.0.2.10", true),
+            ("192.0.2.10", 32, "192.0.2.11", false),
+            ("192.0.2.10", 0, "8.8.8.8", true),
+            ("fe80::1", 64, "fe80::ffff", true),
+            ("fe80::1", 64, "fe80:0:0:1::1", false),
+            ("fe80::1", 128, "fe80::2", false),
+            ("fe80::1", 0, "2001:db8::1", true),
+            ("fe80::1", 0, "192.0.2.1", false),
+        ] {
+            assert_eq!(
+                on(network, prefix, address),
+                inside,
+                "{address} in {network}/{prefix}"
+            );
+        }
     }
 }

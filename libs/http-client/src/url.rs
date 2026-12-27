@@ -122,11 +122,12 @@ impl Url {
         } else if let Some(query) = location.strip_prefix('?') {
             format!("{}{}?{query}", self.origin(), self.path())
         } else if location.starts_with('/') {
-            format!("{}{location}", self.origin())
+            format!("{}{}", self.origin(), without_dot_segments(location))
         } else {
             let path = self.path();
             let directory = &path[..path.rfind('/').map_or(0, |slash| slash + 1)];
-            format!("{}{directory}{location}", self.origin())
+            let merged = format!("{directory}{location}");
+            format!("{}{}", self.origin(), without_dot_segments(&merged))
         }
     }
 
@@ -134,6 +135,26 @@ impl Url {
     fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or_default()
     }
+}
+
+/// Resolves `.` and `..` in the path of `target`, which starts with `/`, and leaves its query and
+/// fragment alone (RFC 3986 §5.2.4).
+fn without_dot_segments(target: &str) -> String {
+    let end = target.find(['?', '#']).unwrap_or(target.len());
+    let (path, rest) = target.split_at(end);
+    let mut kept = Vec::new();
+    let mut segments = path.split('/').skip(1).peekable();
+    while let Some(segment) = segments.next() {
+        if segment == ".." {
+            kept.pop();
+        }
+        if !matches!(segment, "." | "..") {
+            kept.push(segment);
+        } else if segments.peek().is_none() {
+            kept.push("");
+        }
+    }
+    format!("/{}{rest}", kept.join("/"))
 }
 
 impl fmt::Display for Url {
@@ -178,6 +199,36 @@ mod tests {
         assert_eq!(url.join("//cdn.example/c"), "https://cdn.example/c");
         assert_eq!(url.join("/c"), "https://example.com:8443/c");
         assert_eq!(url.join("c.srs"), "https://example.com:8443/a/c.srs");
+    }
+
+    /// The examples of RFC 3986 §5.4 that a request can be sent to.
+    #[test]
+    fn dot_segments_are_resolved() {
+        let url = Url::parse("http://a/b/c/d;p?q").unwrap();
+        for (location, target) in [
+            ("./g", "/b/c/g"),
+            ("g/", "/b/c/g/"),
+            (".", "/b/c/"),
+            ("..", "/b/"),
+            ("../g", "/b/g"),
+            ("../..", "/"),
+            ("../../../g", "/g"),
+            ("/./g", "/g"),
+            ("/../g", "/g"),
+            ("g.", "/b/c/g."),
+            ("..g", "/b/c/..g"),
+            ("./g/.", "/b/c/g/"),
+            ("g/../h", "/b/c/h"),
+            ("g?y/../x", "/b/c/g?y/../x"),
+            ("g#s/../x", "/b/c/g#s/../x"),
+            ("g//h", "/b/c/g//h"),
+        ] {
+            assert_eq!(
+                url.join(location),
+                format!("http://a{target}"),
+                "{location}"
+            );
+        }
     }
 
     #[test]

@@ -53,6 +53,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_layout_is_libc_s() {
+        for len in 0..=33 {
+            // SAFETY: both only compute a size.
+            let (room, used) = unsafe {
+                (
+                    libc::CMSG_SPACE(len as libc::c_uint),
+                    libc::CMSG_LEN(len as libc::c_uint),
+                )
+            };
+            assert_eq!(space(len), room as usize, "{len} bytes");
+            assert_eq!(HEADER + len, used as usize, "{len} bytes");
+        }
+        assert_eq!(size_of::<libc::cmsghdr>(), HEADER);
+    }
+
+    #[test]
     fn messages_read_back_and_a_truncated_one_is_not_read() {
         let mut control = [0u8; space(4) + space(12) + space(16)];
         let mut at = put(&mut control, 17, 104, &1400i32.to_ne_bytes());

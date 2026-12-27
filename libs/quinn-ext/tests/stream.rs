@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ours_quinn_ext::BiStream;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::pem::PemObject;
@@ -29,6 +31,14 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// data took all of the connection's flow-control credit.
 #[tokio::test]
 async fn a_write_ends_when_the_peer_stops_the_stream_without_credit() {
+    for owned in [false, true] {
+        let error = write_until_stopped(owned).await;
+        assert_eq!(error.to_string(), "stream stopped by peer: 0", "{owned}");
+    }
+}
+
+/// Writes copied or, `owned`, handed over, until the peer stopped the stream.
+async fn write_until_stopped(owned: bool) -> std::io::Error {
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -62,12 +72,13 @@ async fn a_write_ends_when_the_peer_stops_the_stream_without_credit() {
     )));
 
     let address = server.local_addr().unwrap();
+    let (blocked, stop) = tokio::sync::oneshot::channel::<()>();
     let peer = tokio::spawn(async move {
         let connection = server.accept().await.unwrap().await.unwrap();
         let (_send, mut stopped) = connection.accept_bi().await.unwrap();
         // Never read: its data keeps the connection's credit spent.
         let (_send, _unread) = connection.accept_bi().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.await.unwrap();
         stopped.stop(0u32.into()).unwrap();
         connection.closed().await;
     });
@@ -84,18 +95,31 @@ async fn a_write_ends_when_the_peer_stops_the_stream_without_credit() {
     // The rest of the connection's credit, taken by a stream the peer leaves unread.
     let (mut unread, _receive) = connection.open_bi().await.unwrap();
     unread.write_all(&vec![1u8; 63 * 1024]).await.unwrap();
-    let written = tokio::time::timeout(Duration::from_secs(10), async {
+    let mut write = std::pin::pin!(async {
         loop {
-            if let Err(error) = stream.write_all(&chunk).await {
+            let written = if owned {
+                let data = Bytes::copy_from_slice(&chunk);
+                match std::future::poll_fn(|cx| Poll::Ready(stream.start_send(cx, data.clone())))
+                    .await
+                {
+                    Ok(()) => std::future::poll_fn(|cx| stream.poll_send_ready(cx)).await,
+                    refused => refused,
+                }
+            } else {
+                stream.write_all(&chunk).await
+            };
+            if let Err(error) = written {
                 return error;
             }
         }
-    })
-    .await;
-    assert!(
-        written.is_ok(),
-        "a write to a stopped stream without connection credit did not end"
-    );
+    });
+    let waits = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx).is_pending())).await;
+    assert!(waits, "the connection has no credit left");
+    blocked.send(()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), write)
+        .await
+        .expect("a write to a stopped stream without connection credit did not end");
     connection.close(0u32.into(), b"");
-    peer.abort();
+    peer.await.unwrap();
+    error
 }

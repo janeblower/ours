@@ -234,8 +234,6 @@ async fn answers_to_another_question_or_from_another_address_are_ignored() {
     }
 }
 
-/// With every query ID taken by a query still waiting, the next one used to spin choosing an ID
-/// forever.
 #[tokio::test]
 async fn a_lost_query_is_sent_again() {
     let server = udp_server().await;
@@ -305,6 +303,8 @@ async fn a_socket_nothing_answers_on_is_opened_anew() {
     );
 }
 
+/// With every query ID taken by a query still waiting, the next one used to spin choosing an ID
+/// forever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queries_beyond_the_ones_in_flight_are_refused() {
     let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();

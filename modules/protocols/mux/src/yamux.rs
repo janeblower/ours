@@ -331,19 +331,20 @@ impl Session {
         let state = Arc::new(StreamState::new(id, Arc::clone(&self.inner.extra)));
         lock(&self.inner.streams).insert(id, Arc::clone(&state));
         self.inner.num_streams.fetch_add(1, Ordering::SeqCst);
+        // Made before the wait: whichever way the open is given up, its drop returns the slot.
+        let stream = Stream::new(Arc::clone(&self.inner), Arc::clone(&state));
         let syn = control(TYPE_WINDOW_UPDATE, FLAG_SYN, id, 0);
         let sent = match self.inner.outbox.push(syn) {
             Some(number) => self.inner.outbox.written(number).await,
             None => false,
         };
         if !sent {
-            state.remove(&self.inner);
             return Err(self.inner.closed_error());
         }
         if self.inner.config.stream_open_timeout > Duration::ZERO {
             let timeout = self.inner.config.stream_open_timeout;
             let inner = Arc::clone(&self.inner);
-            let watched = Arc::clone(&state);
+            let watched = state;
             ours_api::task::spawn(async move {
                 tokio::time::sleep(timeout).await;
                 if !watched.established.load(Ordering::SeqCst)
@@ -354,7 +355,7 @@ impl Session {
                 }
             });
         }
-        Ok(Stream::new(Arc::clone(&self.inner), state))
+        Ok(stream)
     }
 
     /// Waits for the next stream the peer opens. The receiver stays in the session, so an accept
@@ -895,13 +896,14 @@ impl Stream {
         take: impl FnOnce(&mut ReadState) -> T,
         end: impl FnOnce() -> T,
     ) -> Poll<io::Result<T>> {
+        // Locked first: a reset that comes later wakes the waker left here.
+        let mut read = lock(&self.state.read);
         if self.state.reset.load(Ordering::SeqCst) {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
                 "yamux: stream reset",
             )));
         }
-        let mut read = lock(&self.state.read);
         if read.queued > 0 {
             let taken = take(&mut read);
             let update = read.window_update(&self.state.pool);
@@ -912,7 +914,7 @@ impl Stream {
             }
             return Poll::Ready(Ok(taken));
         }
-        if self.state.remote_fin.load(Ordering::SeqCst) || self.state.reset.load(Ordering::SeqCst) {
+        if self.state.remote_fin.load(Ordering::SeqCst) {
             return Poll::Ready(Ok(end()));
         }
         if self.shared.closed.load(Ordering::SeqCst) {
@@ -1310,7 +1312,7 @@ mod tests {
 
     /// A peer that sends frames the session answers and reads none of the answers: what the
     /// session holds for it stays bounded, and the session ends.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_peer_that_does_not_read_its_replies_is_cut_off() {
         let cases = [
             ("PING", yamux::encode(TYPE_PING, FLAG_SYN, 0, 7)),
@@ -1343,7 +1345,7 @@ mod tests {
         }
     }
 
-    /// Waits until `check` holds, or fails with `what` after a second.
+    /// Waits until `check` holds, or fails with `what` after a second of paused time.
     async fn eventually(what: &str, check: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(1);
         while !check() {
@@ -1352,7 +1354,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_abandoned_stream_is_reset_and_leaves_both_sessions() {
         let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
         let client = Session::client(client_conn, Config::default()).unwrap();
@@ -1376,7 +1378,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_half_closed_stream_is_reset_after_the_close_timeout() {
         let config = Config {
             stream_close_timeout: Duration::from_millis(100),
@@ -1435,7 +1437,7 @@ mod tests {
         assert_eq!(got, writer.await.unwrap());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cleanly_closed_stream_delivers_everything() {
         let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
         let client = Session::client(client_conn, Config::default()).unwrap();
@@ -1462,13 +1464,42 @@ mod tests {
         .await;
     }
 
-    #[test]
-    fn initial_stream_ids_differ_by_side() {
-        // yamux gives a client odd stream ids and a server even ones; both then step by two.
-        let client: u32 = 1;
-        let server: u32 = 2;
-        assert_eq!(client % 2, 1);
-        assert_eq!(server % 2, 0);
+    /// yamux gives a client odd stream ids and a server even ones; both then step by two.
+    #[tokio::test]
+    async fn initial_stream_ids_differ_by_side() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let server = Session::server(server_conn, Config::default()).unwrap();
+        for (session, ids) in [(&client, [1, 3]), (&server, [2, 4])] {
+            let (first, second) = (session.open().await, session.open().await);
+            assert_eq!([first.unwrap().id(), second.unwrap().id()], ids);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_given_up_returns_the_stream_slot() {
+        // The pipe takes less than a SYN and nobody reads it.
+        let (_peer, conn) = tokio::io::duplex(1);
+        let session = Session::client(conn, Config::default()).unwrap();
+        let open = tokio::time::timeout(Duration::from_secs(1), session.open()).await;
+        assert!(open.is_err(), "the SYN did not wait for the connection");
+        assert_eq!(session.num_streams(), 0);
+        assert!(lock(&session.inner.streams).is_empty());
+    }
+
+    /// Keepalive ends a session whose peer answers no ping, and no other.
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_ends_a_session_nobody_answers() {
+        let (client_conn, server_conn) = tokio::io::duplex(1 << 16);
+        let client = Session::client(client_conn, Config::default()).unwrap();
+        let _server = Session::server(server_conn, Config::default()).unwrap();
+        let (silent_conn, _peer) = tokio::io::duplex(1 << 16);
+        let silent = Session::client(silent_conn, Config::default()).unwrap();
+        tokio::time::sleep(Duration::from_secs(29)).await;
+        assert!(!silent.is_closed());
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert!(silent.is_closed());
+        assert!(!client.is_closed());
     }
 
     #[tokio::test]

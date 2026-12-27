@@ -172,4 +172,49 @@ mod tests {
         assert!(checker.mac2_valid(&message, source));
         assert!(!checker.mac2_valid(&message, "192.0.2.2:51820".parse().unwrap()));
     }
+
+    /// The responder forgets the secret of a cookie after two minutes; the initiator stops using
+    /// the cookie a little before.
+    #[test]
+    fn a_cookie_expires_on_both_sides() {
+        let mac1_key = random();
+        let cookie_key = random();
+        let checker = Checker::new(mac1_key, cookie_key);
+        let source: SocketAddr = "[2001:db8::1]:51820".parse().unwrap();
+        let mut jar = Jar::default();
+        let mut message = [5u8; 148];
+        jar.seal(&mut message, &mac1_key);
+        assert!(jar.consume(&checker.reply(&Plain, &message, 3, source), &cookie_key));
+        jar.seal(&mut message, &mac1_key);
+        assert!(checker.mac2_valid(&message, source));
+
+        lock(&checker.secret).0 -= COOKIE_REFRESH;
+        assert!(!checker.mac2_valid(&message, source), "the secret is new");
+
+        jar.cookie.as_mut().unwrap().0 -= COOKIE_LIFETIME;
+        jar.seal(&mut message, &mac1_key);
+        assert_eq!(message[132..], [0; 16], "no MAC2 without a cookie");
+    }
+
+    #[test]
+    fn a_reply_to_another_message_or_garbled_gives_no_cookie() {
+        let (mac1_key, cookie_key) = (random(), random());
+        let checker = Checker::new(mac1_key, cookie_key);
+        let source: SocketAddr = "192.0.2.1:51820".parse().unwrap();
+        let mut jar = Jar::default();
+        let mut message = [5u8; 148];
+        assert!(
+            !jar.consume(&[0; COOKIE_LEN], &cookie_key),
+            "nothing was sent"
+        );
+        jar.seal(&mut message, &mac1_key);
+        let mut reply = checker.reply(&Plain, &message, 3, source);
+        assert!(!jar.consume(&reply, &random()), "another peer's key");
+        reply[40] ^= 1;
+        assert!(!jar.consume(&reply, &cookie_key));
+        reply[40] ^= 1;
+        message[0] ^= 1;
+        jar.seal(&mut message, &mac1_key);
+        assert!(!jar.consume(&reply, &cookie_key), "a later message is out");
+    }
 }

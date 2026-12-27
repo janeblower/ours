@@ -934,5 +934,13 @@ mod tests {
                 .iter()
                 .all(|message| message.payload.len() < 65535)
         );
+        let sent: usize = batch
+            .messages()
+            .iter()
+            .flat_map(|message| crate::netlink::attributes(&message.payload[4..]))
+            .filter(|(kind, _)| *kind == NFTA_SET_ELEM_LIST_ELEMENTS | crate::request::NLA_F_NESTED)
+            .map(|(_, list)| crate::netlink::attributes(list).len())
+            .sum();
+        assert_eq!(sent, elements.len());
     }
 }

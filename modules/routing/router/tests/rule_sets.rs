@@ -461,6 +461,49 @@ fn a_failed_rule_leaves_nothing_behind() {
     ));
 }
 
+/// What a rule needs looked up is found wherever it is written, or the rule would never match.
+#[test]
+fn what_nested_rules_and_rule_sets_need_is_looked_up() {
+    const MAC: &str = r#""source_mac_address": "02:00:00:00:00:01""#;
+    let sets = format!("[{}]", set("wifi", &[r#"{"network_type": "wifi"}"#]));
+    let logical = |rules: &str| format!(r#""type": "logical", "mode": "and", "rules": [{rules}]"#);
+    for (rule, neighbour, network_type) in [
+        (r#""port": 80"#.to_string(), false, false),
+        (format!(r#"{MAC}, "port": 80"#), true, false),
+        (format!(r#"{MAC}, "network_type": "wifi""#), true, true),
+        (
+            logical(&format!(r#"{{{MAC}}}, {{"port": 80}}"#)),
+            true,
+            false,
+        ),
+        (
+            logical(&format!(r#"{{"port": 80}}, {{{MAC}}}"#)),
+            true,
+            false,
+        ),
+        (
+            logical(r#"{"network_type": "wifi"}, {"port": 80}"#),
+            false,
+            true,
+        ),
+        (r#""rule_set": "wifi""#.to_string(), false, true),
+        (
+            logical(r#"{"rule_set": "wifi"}, {"port": 80}"#),
+            false,
+            true,
+        ),
+    ] {
+        let compiled = compile(&sets, &format!(r#"[{{{rule}, "outbound": "out"}}]"#)).unwrap();
+        let needs = compiled.needs(&connection("www.example.com"));
+        assert_eq!(
+            (needs.neighbour, needs.network_type),
+            (neighbour, network_type),
+            "{rule}"
+        );
+        assert_eq!(compiled.dependencies(), needs, "{rule}");
+    }
+}
+
 #[test]
 fn errors_name_the_rule_set_and_the_rule() {
     let error = |sets: &str, rules: &str| compile(sets, rules).err().unwrap();
@@ -747,7 +790,7 @@ fn dat_categories_match_as_xray_matches_them() {
         assert_eq!(
             rules.matches(0, &connection(domain), None),
             matched,
-            "google@cn: {domain}"
+            "google@ads: {domain}"
         );
     }
 

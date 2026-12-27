@@ -1608,10 +1608,18 @@ mod tests {
 
     #[test]
     fn base32_is_hex_without_padding() {
-        assert_eq!(
-            base32_encode(&[0xff; 20]),
-            "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
-        );
+        // RFC 4648, section 10.
+        for (bytes, text) in [
+            ("", ""),
+            ("f", "CO"),
+            ("fo", "CPNG"),
+            ("foo", "CPNMU"),
+            ("foob", "CPNMUOG"),
+            ("fooba", "CPNMUOJ1"),
+            ("foobar", "CPNMUOJ1E8"),
+        ] {
+            assert_eq!(base32_encode(bytes.as_bytes()), text);
+        }
         assert_eq!(format_utc(1709210096), "20240229123456");
     }
 }

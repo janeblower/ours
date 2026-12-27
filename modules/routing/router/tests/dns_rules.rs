@@ -361,6 +361,55 @@ fn legacy_pre_matching_defers_nested_and_rule_set_addresses() {
     assert!(limit(inverted_set.as_ref(), "lookup.example", &["8.8.8.8"]));
 }
 
+/// An inverted logical rule passes before the answer when only an address left to come decides
+/// it, and is settled by a sub-rule that matches without one (`abstractLogicalRule.Match`).
+#[test]
+fn an_inverted_logical_rule_waits_for_the_address_that_decides_it() {
+    const PRIVATE: &str = r#"{"ip_is_private": true}"#;
+    let nested = format!(r#"{{"type": "logical", "mode": "and", "rules": [{PRIVATE}]}}"#);
+    for (mode, rules, before, with_private, with_public) in [
+        ("and", PRIVATE.to_string(), true, false, true),
+        ("and", nested, true, false, true),
+        (
+            "and",
+            format!("{NETWORK_TCP}, {PRIVATE}"),
+            true,
+            false,
+            true,
+        ),
+        ("and", format!("{NETWORK_UDP}, {PRIVATE}"), true, true, true),
+        ("or", format!("{PRIVATE}, {NETWORK_UDP}"), true, false, true),
+        (
+            "or",
+            format!("{PRIVATE}, {NETWORK_TCP}"),
+            false,
+            false,
+            false,
+        ),
+        (
+            "or",
+            format!("{NETWORK_TCP}, {PRIVATE}"),
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let text = format!(
+            r#"[{{"type": "logical", "mode": "{mode}", "invert": true, "rules": [{rules}], "server": "s"}}]"#
+        );
+        let compiled = compile("[]", &text).unwrap();
+        let case = format!("not {mode} of {rules}");
+        assert_eq!(
+            pre_match(compiled.as_ref(), "lookup.example"),
+            before,
+            "{case}"
+        );
+        let limited = |address| limit(compiled.as_ref(), "lookup.example", &[address]);
+        assert_eq!(limited("10.0.0.1"), with_private, "{case}: 10.0.0.1");
+        assert_eq!(limited("8.8.8.8"), with_public, "{case}: 8.8.8.8");
+    }
+}
+
 #[test]
 fn query_conditions() {
     let rules = compile(
@@ -379,6 +428,88 @@ fn query_conditions() {
         "query_type=[A HTTPS] domain_suffix=example.com"
     );
     assert_eq!(rules.rule(0).action.to_string(), "route(s)");
+}
+
+/// What only the DNS query tells: each condition fails when the query leaves it out.
+#[test]
+fn conditions_on_the_query_itself() {
+    let subnet = |addr: &str, bits| {
+        Some(ours_mod_dns::client::Subnet {
+            addr: addr.parse().unwrap(),
+            bits,
+        })
+    };
+    let metadata = connection();
+    let plain = || query(&metadata, "www.example.com");
+    for (conditions, asked, matched) in [
+        (r#""ip_version": 6"#, plain(), false),
+        (
+            r#""ip_version": 6"#,
+            Query {
+                ip_version: 6,
+                ..plain()
+            },
+            true,
+        ),
+        (
+            r#""ip_version": 6"#,
+            Query {
+                ip_version: 4,
+                ..plain()
+            },
+            false,
+        ),
+        (
+            r#""ip_version": 4"#,
+            Query {
+                ip_version: 4,
+                ..plain()
+            },
+            true,
+        ),
+        (r#""ip_version": 4"#, plain(), false),
+        (r#""query_dnssec": true"#, plain(), false),
+        (
+            r#""query_dnssec": true"#,
+            Query {
+                dnssec: true,
+                ..plain()
+            },
+            true,
+        ),
+        (r#""query_client_subnet": "192.0.2.0/24""#, plain(), false),
+        (
+            r#""query_client_subnet": "192.0.2.0/24""#,
+            Query {
+                client_subnet: subnet("192.0.2.128", 25),
+                ..plain()
+            },
+            true,
+        ),
+        (
+            r#""query_client_subnet": "192.0.2.0/24""#,
+            Query {
+                client_subnet: subnet("192.0.2.0", 16),
+                ..plain()
+            },
+            false,
+        ),
+        (
+            r#""query_client_subnet": "192.0.2.0/24""#,
+            Query {
+                client_subnet: subnet("192.0.3.0", 24),
+                ..plain()
+            },
+            false,
+        ),
+    ] {
+        let rules = compile("[]", &rule(conditions)).unwrap();
+        let case = format!(
+            "{conditions}: ip_version {}, dnssec {}, subnet {:?}",
+            asked.ip_version, asked.dnssec, asked.client_subnet
+        );
+        assert_eq!(rules.matches(0, &asked, None), matched, "{case}");
+    }
 }
 
 /// The mode of the rules, or why they cannot run.
@@ -657,7 +788,12 @@ async fn an_update_the_rules_cannot_take_is_turned_down() {
         r#"{"version": 3, "rules": [{"domain": "other.example"}]}"#,
     )
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    for _ in 0..500 {
+        if updates.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(updates.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(pre_match(rules.as_ref(), "other.example"));
     std::fs::remove_dir_all(&dir).unwrap();

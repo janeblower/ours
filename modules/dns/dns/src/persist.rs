@@ -348,9 +348,15 @@ mod tests {
 
     #[test]
     fn wall_and_monotonic_agree() {
-        let at = Instant::now() + Duration::from_secs(30);
+        let started = Instant::now();
+        let at = started + Duration::from_secs(30);
         let back = monotonic(wall(at)).unwrap();
-        assert!(back.max(at) - back.min(at) < Duration::from_millis(50));
+        // The two clocks are read one after the other: they differ by the time in between.
+        let apart = back.max(at) - back.min(at);
+        assert!(
+            apart <= started.elapsed() + Duration::from_millis(1),
+            "{apart:?} apart"
+        );
         assert_eq!(
             from_seconds(seconds(UNIX_EPOCH + Duration::from_secs(5))),
             UNIX_EPOCH + Duration::from_secs(5)

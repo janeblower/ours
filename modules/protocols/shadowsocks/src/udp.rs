@@ -24,66 +24,13 @@ use crate::method::Method;
 use crate::stream::{
     HEADER_CLIENT, HEADER_SERVER, address_error, check_header, fill_random, invalid,
 };
+use crate::window::Window;
 
 /// A 2022 datagram is under this size at least: header, timestamp, padding length and address.
 pub const MIN_DATAGRAM: usize = 32;
 
 /// The most padding a datagram to port 53 gets, as sing-shadowsocks pads DNS queries.
 pub const MAX_PADDING: usize = 900;
-
-/// The sliding window's shape, as `shadowaead_2022` defines it.
-const WINDOW_BITS: u32 = 6;
-const WINDOW_SIZE: u64 = (WINDOW_RING - 1) * (1 << WINDOW_BITS);
-const WINDOW_RING: u64 = 1 << 7;
-const WINDOW_MASK: u64 = WINDOW_RING - 1;
-
-/// Rejects a packet id that was seen before, within the window.
-#[derive(Clone)]
-pub struct Window {
-    last: u64,
-    ring: [u64; WINDOW_RING as usize],
-}
-
-impl Default for Window {
-    fn default() -> Self {
-        Window {
-            last: 0,
-            ring: [0; WINDOW_RING as usize],
-        }
-    }
-}
-
-impl Window {
-    /// Whether `counter` is new: ahead of the window, or in it and unset.
-    pub fn check(&self, counter: u64) -> bool {
-        if counter > self.last {
-            return true;
-        }
-        if self.last - counter > WINDOW_SIZE {
-            return false;
-        }
-        let block = (counter >> WINDOW_BITS) & WINDOW_MASK;
-        let bit = counter & ((1 << WINDOW_BITS) - 1);
-        (self.ring[block as usize] >> bit) & 1 == 0
-    }
-
-    pub fn add(&mut self, counter: u64) {
-        let block = counter >> WINDOW_BITS;
-        if counter > self.last {
-            let last_block = self.last >> WINDOW_BITS;
-            let diff = block.saturating_sub(last_block).min(WINDOW_RING);
-            let mut index = last_block;
-            for _ in 0..diff {
-                index = (index + 1) & WINDOW_MASK;
-                self.ring[index as usize] = 0;
-            }
-            self.last = counter;
-        }
-        let block = (block & WINDOW_MASK) as usize;
-        let bit = counter & ((1 << WINDOW_BITS) - 1);
-        self.ring[block] |= 1 << bit;
-    }
-}
 
 /// A 2022 UDP session a server keeps for a client's session id.
 pub struct ServerSession {
@@ -935,28 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_rejects_a_repeat_and_accepts_later_ids() {
-        let mut window = Window::default();
-        assert!(window.check(1));
-        window.add(1);
-        assert!(!window.check(1));
-        assert!(window.check(2));
-        window.add(2);
-        assert!(window.check(100));
-        window.add(100);
-        assert!(!window.check(100));
-        assert!(window.check(101));
-    }
-
-    #[test]
-    fn a_window_forgets_ids_behind_it() {
-        let mut window = Window::default();
-        window.add(1);
-        window.add(WINDOW_SIZE + 1000);
-        assert!(!window.check(1), "an id far behind the window is refused");
-    }
-
-    #[test]
     fn a_legacy_datagram_round_trips() {
         let method = Method::parse("aes-256-gcm", "password").unwrap();
         let destination = Destination::Domain("example.com".into(), 53);
@@ -1010,6 +935,64 @@ mod tests {
         };
         let (from, payload) = open_reply(&method, &psk, &datagram, &mut session).unwrap();
         assert_eq!((from, payload), (destination, b"answer".to_vec()));
+    }
+
+    /// A reply is taken once, for the client session it names, and from a server that changes its
+    /// session no more than once a minute.
+    #[test]
+    fn a_replayed_or_foreign_reply_is_refused() {
+        let method = Method::parse("2022-blake3-aes-128-gcm", &psk_128()).unwrap();
+        let psk = method.client_psk().to_vec();
+        let from = Destination::Socket("192.0.2.1:53".parse().unwrap());
+        let reply = |server, packet, client| {
+            seal_server(&method, &psk, server, packet, client, &from, b"answer").unwrap()
+        };
+        let mut session = ClientSession {
+            local_id: 42,
+            ..ClientSession::default()
+        };
+        let mut open = |datagram: Vec<u8>| {
+            open_reply(&method, &psk, &datagram, &mut session)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        let repeated = Err("packet id not unique".to_string());
+        assert_eq!(open(reply(1, 2, 42)), Ok(()));
+        assert_eq!(open(reply(1, 1, 42)), Ok(()), "a late packet");
+        assert_eq!(open(reply(1, 2, 42)), repeated);
+        assert!(open(reply(1, 3, 43)).is_err(), "another client's reply");
+        assert_eq!(open(reply(2, 1, 42)), Ok(()), "the server restarted");
+        assert_eq!(open(reply(1, 4, 42)), Ok(()), "the session before it");
+        assert_eq!(open(reply(1, 4, 42)), repeated);
+        assert_eq!(open(reply(2, 1, 42)), repeated);
+        assert!(
+            open(reply(3, 1, 42))
+                .unwrap_err()
+                .contains("more than once")
+        );
+        let request = seal_client(&method, &psk, 2, 9, &from, b"answer").unwrap();
+        assert!(open(request).is_err(), "a client's packet is no reply");
+    }
+
+    /// A stale packet is refused on either side, and takes no place in the window.
+    #[test]
+    fn a_datagram_from_another_time_is_refused() {
+        let method = Method::parse("2022-blake3-aes-128-gcm", &psk_128()).unwrap();
+        let psk = method.client_psk().to_vec();
+        let clock = ours_clock::Clock::default();
+        clock.set_offset(ours_clock::ClockOffset::from_nanos(-60_000_000_000));
+        let late = method.clone().with_clock(clock);
+        let to = Destination::Socket("192.0.2.1:53".parse().unwrap());
+        let sessions = sessions(&method);
+        let open = |sealer: &Method| {
+            let datagram = seal_client(sealer, &psk, 7, 1, &to, b"query").unwrap();
+            Opened::client(&method, &psk, &datagram, &sessions).map(drop)
+        };
+        assert_eq!(open(&late).unwrap_err().to_string(), "bad timestamp");
+        open(&method).expect("the id of the stale packet is still free");
+        let reply = seal_server(&late, &psk, 1, 1, 0, &to, b"answer").unwrap();
+        let error = open_reply(&method, &psk, &reply, &mut ClientSession::default());
+        assert_eq!(error.unwrap_err().to_string(), "bad timestamp");
     }
 
     #[test]

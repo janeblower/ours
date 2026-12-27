@@ -1801,6 +1801,7 @@ dependencies = [
  "ours-net-sys",
  "ours-relay",
  "ours-runtime",
+ "ours-testkit",
  "ours-tun-sys",
  "rustix",
  "tokio",

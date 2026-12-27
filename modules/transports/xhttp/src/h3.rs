@@ -91,12 +91,13 @@ impl Body {
                 }
             }
             if self.data > 0 {
-                let n = (self.data as usize).min(self.pending.len()).min(max.max(1));
+                let room = self.pending.len().min(max.max(1));
+                let n = self.data.min(room as u64) as usize;
                 self.data -= n as u64;
                 return Poll::Ready(Ok(Event::Data(self.pending.split_to(n))));
             }
             if self.skip > 0 {
-                let n = (self.skip as usize).min(self.pending.len());
+                let n = self.skip.min(self.pending.len() as u64) as usize;
                 self.skip -= n as u64;
                 let _ = self.pending.split_to(n);
                 continue;

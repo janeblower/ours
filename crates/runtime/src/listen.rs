@@ -694,81 +694,110 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let running = Tasks::default();
+        let (accepted, mut taken) = tokio::sync::mpsc::unbounded_channel();
         running.spawn(accept(
             listener,
             Arc::from("inbound/test[closing]"),
             SocketOptions::default(),
-            |mut stream, _| async move {
-                let _ = handshake(stream.read_exact(&mut [0u8; 1])).await;
+            move |mut stream, _| {
+                let accepted = accepted.clone();
+                async move {
+                    accepted.send(()).unwrap();
+                    let _ = handshake(stream.read_exact(&mut [0u8; 1])).await;
+                }
             },
         ));
         let mut pending = TcpStream::connect(address).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        taken.recv().await.unwrap();
         running.close().await;
         let closed =
-            tokio::time::timeout(Duration::from_secs(2), pending.read(&mut [0u8; 1])).await;
+            tokio::time::timeout(Duration::from_secs(5), pending.read(&mut [0u8; 1])).await;
         assert!(
             matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
             "a connection still reading its first request outlived its inbound: {closed:?}"
         );
     }
 
+    /// What the handler of a connection met, by the byte its client sent first.
+    #[derive(Debug, PartialEq)]
+    enum Met {
+        Accepted,
+        TimedOut,
+        Request(u8),
+    }
+
     #[tokio::test]
     async fn the_first_request_is_timed_and_counted_until_done() {
+        const TIMEOUT: Duration = Duration::from_millis(300);
+        let within = Duration::from_secs(10);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let options = SocketOptions {
-            handshake_timeout: Some(Duration::from_millis(300)),
+            handshake_timeout: Some(TIMEOUT),
             max_handshakes: Some(1),
             ..SocketOptions::default()
         };
         let running = Tasks::default();
+        let (met, mut order) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::clone(&release);
         running.spawn(accept(
             listener,
             Arc::from("inbound/test[first-request]"),
             options,
-            |mut stream, _| async move {
-                if handshake(stream.read_exact(&mut [0u8; 1])).await.is_err() {
-                    return;
+            move |mut stream, _| {
+                let (met, released) = (met.clone(), Arc::clone(&released));
+                async move {
+                    met.send(Met::Accepted).unwrap();
+                    let mut first = [0u8; 1];
+                    match handshake(stream.read_exact(&mut first)).await {
+                        Ok(_) => met.send(Met::Request(first[0])).unwrap(),
+                        Err(_) => return met.send(Met::TimedOut).unwrap(),
+                    }
+                    handshake_done();
+                    let _ = stream.write_all(b"1").await;
+                    let step = async {
+                        released.notified().await;
+                        stream.write_all(b"2").await
+                    };
+                    let _ = handshake(step).await;
                 }
-                handshake_done();
-                let _ = stream.write_all(b"1").await;
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                let _ = stream.write_all(b"2").await;
             },
         ));
+        let mut next = async || {
+            tokio::time::timeout(within, order.recv())
+                .await
+                .expect("nothing more was served")
+                .unwrap()
+        };
 
         let mut silent = TcpStream::connect(address).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let start = Instant::now();
+        assert_eq!(next().await, Met::Accepted);
         let mut second = TcpStream::connect(address).await.unwrap();
-        second.write_all(b"x").await.unwrap();
-        let mut reply = [0u8; 2];
-        tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut reply[..1]))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            start.elapsed() >= Duration::from_millis(200),
-            "served after {:?}, while the silent one held the only handshake",
-            start.elapsed()
+        second.write_all(b"s").await.unwrap();
+        assert_eq!(
+            [next().await, next().await, next().await],
+            [Met::TimedOut, Met::Accepted, Met::Request(b's')],
+            "the second waits while the silent one holds the only handshake"
         );
-        let closed = tokio::time::timeout(Duration::from_secs(1), silent.read(&mut [0u8; 1])).await;
+        let closed = tokio::time::timeout(within, silent.read(&mut [0u8; 1])).await;
         assert!(
             matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
             "the silent connection was not closed: {closed:?}"
         );
 
+        // The second is still being served: a handshake done no longer counts.
         let mut third = TcpStream::connect(address).await.unwrap();
-        third.write_all(b"x").await.unwrap();
-        let served =
-            tokio::time::timeout(Duration::from_millis(300), third.read_exact(&mut [0u8; 1])).await;
-        assert!(
-            matches!(served, Ok(Ok(_))),
-            "a handshake done no longer counts: {served:?}"
+        third.write_all(b"t").await.unwrap();
+        assert_eq!(
+            [next().await, next().await],
+            [Met::Accepted, Met::Request(b't')]
         );
 
-        tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut reply[1..]))
+        tokio::time::sleep(TIMEOUT * 2).await;
+        release.notify_waiters();
+        let mut reply = [0u8; 2];
+        tokio::time::timeout(within, second.read_exact(&mut reply))
             .await
             .unwrap()
             .unwrap();

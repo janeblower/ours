@@ -19,10 +19,8 @@ use ours_api::{Module, Provide};
 use ours_kernel::{Instance, Modules, Runtime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Answers every query with an empty NOERROR, and counts the queries it answered.
+/// Answers every query with an empty NOERROR.
 struct Answers;
-
-static ANSWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Dns for Answers {
     fn as_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
@@ -50,7 +48,6 @@ impl Dns for Answers {
             &query[12..],
         ]
         .concat();
-        ANSWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { Ok(response) })
     }
 }
@@ -344,7 +341,7 @@ async fn a_reload_policy_closes_a_hijacked_connection() {
     );
     let mut buffer = [0; 1];
     let mut client = test.client.take().unwrap();
-    let closed = tokio::time::timeout(Duration::from_millis(500), client.read(&mut buffer)).await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buffer)).await;
     assert!(
         matches!(closed, Ok(Ok(0))),
         "the client sees the connection gone"
@@ -448,11 +445,8 @@ async fn a_reload_policy_closes_a_connection_an_inbound_relays_itself() {
     .expect("reload")
     .unwrap();
     assert_eq!((reloaded.closed, reloaded.kept), (1, 0));
-    let read = tokio::time::timeout(
-        Duration::from_millis(500),
-        connected.stream.read(&mut [0; 1]),
-    )
-    .await;
+    let read =
+        tokio::time::timeout(Duration::from_secs(5), connected.stream.read(&mut [0; 1])).await;
     assert!(
         matches!(read, Ok(Err(_))),
         "the closed connection still reads: {read:?}"

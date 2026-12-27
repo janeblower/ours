@@ -7,6 +7,8 @@ use std::fmt;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
+#[cfg(feature = "h3")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -26,6 +28,9 @@ use crate::dialer::Dialer;
 
 /// The largest message a 16-bit length or a DNS body may carry.
 const MAX_MESSAGE: usize = 65535;
+
+#[cfg(feature = "h3")]
+const H3_NO_ERROR: u32 = 0x100;
 
 /// What dials the QUIC connections of one server.
 struct Connector {
@@ -358,6 +363,8 @@ impl Transport for Doq {
 struct H3Live {
     live: Live,
     _control: Arc<ours_quic::SendStream>,
+    /// The server takes no more requests on it, though it still answers those it took.
+    going: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "h3")]
@@ -485,10 +492,15 @@ impl Http3 {
     async fn connect(&self) -> io::Result<H3Live> {
         let live = self.connector.connect().await?;
         let control = h3::open_client_control(&live.connection).await?;
-        ours_api::task::spawn(h3::drain_uni(live.connection.clone()));
+        let going = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&going);
+        ours_api::task::spawn(h3::watch_uni(live.connection.clone(), move || {
+            told.store(true, Ordering::Relaxed)
+        }));
         Ok(H3Live {
             live,
             _control: Arc::new(control),
+            going,
         })
     }
 
@@ -498,7 +510,10 @@ impl Http3 {
             let live = self
                 .pool
                 .acquire(
-                    |live: &H3Live| live.live.connection.close_reason().is_none(),
+                    |live: &H3Live| {
+                        !live.going.load(Ordering::Relaxed)
+                            && live.live.connection.close_reason().is_none()
+                    },
                     || self.connect(),
                 )
                 .await
@@ -521,7 +536,13 @@ impl Http3 {
         request.id = 0;
         let connection = &live.live.connection;
         let failure = |error: io::Error| match connection.close_reason() {
-            Some(reason) => Failure::connection("HTTP/3", &reason),
+            Some(reason) => {
+                let mut failure = Failure::connection("HTTP/3", &reason);
+                // HTTP/3's own graceful close, after which RFC 9114 §5.2 has the request sent again.
+                failure.retry |= matches!(&reason, ConnectionError::ApplicationClosed(close)
+                    if close.error_code == ours_quic::VarInt::from_u32(H3_NO_ERROR));
+                failure
+            }
             None if error.kind() == io::ErrorKind::InvalidData => Failure::fatal(error),
             None => Failure::fatal(format!("HTTP/3: {error}")),
         };

@@ -16,6 +16,7 @@ mod replay;
 mod request;
 mod stream;
 mod udp;
+mod window;
 
 pub use crypto::psk_hash as psk_hash_of;
 pub use crypto::{Cipher, Nonce, open_length, open_payload};
@@ -26,8 +27,9 @@ pub use replay::{REPLAY_WINDOW, ReplayFilter};
 pub use request::{Identified, Request, read_request, read_request_multi};
 pub use stream::{ServerRead, Stream};
 pub use udp::{
-    ClientPacketConn, ClientSession, Opened, Sessions, Window, open_reply, seal_client, seal_server,
+    ClientPacketConn, ClientSession, Opened, Sessions, open_reply, seal_client, seal_server,
 };
+pub use window::Window;
 
 /// `plugin: {<name>: <options>}`: the options mean something only to the plugin they are for.
 pub fn decode_outbound(node: &ours_json::Node) -> ours_codec::Result<ours_api::config::Decoded> {

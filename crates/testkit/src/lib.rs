@@ -211,10 +211,11 @@ pub fn try_config(text: impl AsRef<[u8]>, decoders: &Decoders) -> Result<Config,
 
 /// A loopback port free for TCP and UDP, below the ephemeral range (32768–60999 on Linux): a
 /// port `bind(0)` hands out is one `connect` may give an outgoing socket of another test before
-/// the server under test binds it. A probe reserves nothing, so a port is also claimed with an
-/// exclusive lock on a file in the temp directory, held until the process exits: no thread or
-/// process of a concurrent test run is handed the same port twice. Only 127.0.0.1 is probed: a
-/// test that listens on `::1` or `[::]` gets no such promise. `tests/ports.py` takes the same locks.
+/// the server under test binds it. A port is claimed with an exclusive lock on a file in the temp
+/// directory, held until the process exits: no thread or process of a concurrent test run is
+/// handed the same port twice. Whether anything else has it is read from `/proc` rather than
+/// tried with a socket: a process another thread starts meanwhile holds a copy of that socket for
+/// a moment after it is closed here, and the port with it. `tests/ports.py` takes the same locks.
 pub fn free_port() -> u16 {
     use std::hash::{BuildHasher, Hasher};
     static HELD: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
@@ -235,15 +236,25 @@ pub fn free_port() -> u16 {
             .write(true)
             .open(dir.join(format!("{port}.lock")))
             .expect("open a port lock file");
-        if lock.try_lock().is_ok()
-            && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-            && std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok()
-        {
+        if lock.try_lock().is_ok() && !in_use(port) {
             HELD.lock().unwrap().push(lock);
             return port;
         }
     }
     panic!("no free loopback port in 20000..32000");
+}
+
+/// Whether a socket of the host has the local `port`, on any address.
+fn in_use(port: u16) -> bool {
+    let local = format!(":{port:04X}");
+    ["tcp", "tcp6", "udp", "udp6"].iter().any(|protocol| {
+        // Without IPv6 there is no table of it.
+        let table = std::fs::read_to_string(format!("/proc/net/{protocol}")).unwrap_or_default();
+        table
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .any(|address| address.ends_with(&local))
+    })
 }
 
 /// Feeds `parse` every prefix of a valid `frame`, the frame with each byte set to 0, 0xff and
@@ -356,6 +367,42 @@ mod tests {
             dispatcher.route_packet(conn, metadata, Duration::from_secs(60));
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_port_somebody_has_is_in_use() {
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(in_use(tcp.local_addr().unwrap().port()));
+        assert!(in_use(udp.local_addr().unwrap().port()));
+        assert!(!in_use(free_port()));
+    }
+
+    /// A process started by another thread holds for a moment a copy of every descriptor open
+    /// then, one of a port's probe among them.
+    #[test]
+    fn a_port_is_free_while_other_threads_start_processes() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let failed = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                });
+            }
+            let failed: Vec<_> = (0..300)
+                .filter_map(|_| {
+                    let port = free_port();
+                    let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).err();
+                    let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).err();
+                    tcp.or(udp).map(|error| format!("{port}: {error}"))
+                })
+                .collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            failed
+        });
+        assert!(failed.is_empty(), "{failed:?}");
     }
 
     #[tokio::test]

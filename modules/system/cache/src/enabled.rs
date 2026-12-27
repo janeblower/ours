@@ -401,6 +401,30 @@ pub(crate) mod tests {
         );
     }
 
+    /// A configuration that never ran takes back the directory it made, never one it found.
+    #[test]
+    fn a_discarded_cache_removes_only_a_directory_of_its_own() {
+        let root = directory("discard");
+        let (fresh, kept) = (root.join("fresh"), root.join("kept"));
+        let discarded = CacheFile::open(&options(&fresh), None).unwrap();
+        discarded.discard();
+        drop(discarded);
+        assert!(!fresh.exists(), "what it created is left behind");
+
+        let first = CacheFile::open(&options(&kept), None).unwrap();
+        first.store_selected("group", "one");
+        first.flush();
+        let handed = CacheFile::open(&options(&kept), Some(&first)).unwrap();
+        handed.discard();
+        drop((first, handed));
+        let again = CacheFile::open(&options(&kept), None).unwrap();
+        again.discard();
+        drop(again);
+        let read = CacheFile::open(&options(&kept), None).unwrap();
+        assert_eq!(read.load_selected("group").as_deref(), Some("one"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_reader_beside_the_owner_leaves_the_directory_as_it_is() {
         let root = directory("reader");

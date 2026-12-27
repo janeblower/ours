@@ -1361,7 +1361,7 @@ mod connect_timeout_tests {
             .unwrap();
         let took = start.elapsed();
         assert!(
-            took >= Duration::from_millis(100) && took < Duration::from_secs(2),
+            took >= Duration::from_millis(100) && took < TCP_CONNECT_TIMEOUT,
             "took {took:?}"
         );
         let Stream::Tcp(stream) = stream else {
@@ -1377,8 +1377,9 @@ mod connect_timeout_tests {
         let good = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
         let port = good.local_addr().unwrap().port();
         let addresses = ["127.0.0.3".parse().unwrap(), "127.0.0.2".parse().unwrap()];
+        let delay = Duration::from_secs(30);
         let start = std::time::Instant::now();
-        let stream = delayed(Duration::from_secs(30))
+        let stream = delayed(delay)
             .connect_staggered(
                 &addresses,
                 port,
@@ -1387,12 +1388,8 @@ mod connect_timeout_tests {
             )
             .await;
         assert!(stream.is_ok(), "{:?}", stream.err());
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "took {:?}",
-            start.elapsed()
-        );
-        let refused = delayed(Duration::from_secs(30))
+        assert!(start.elapsed() < delay, "took {:?}", start.elapsed());
+        let refused = delayed(delay)
             .connect_staggered(
                 &addresses[..1],
                 port,

@@ -275,7 +275,7 @@ async fn a_wrong_password_does_not_get_through() {
     ] {
         let port = ours_testkit::free_port();
         let server_config = format!(
-            r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "{method}", "password": "{password}"}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+            r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "{method}", "password": "{password}"}}, "listener": {{"first_request": {{"timeout": "500ms"}}}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
         );
         let wrong = if method.starts_with("2022") {
             base64(&[9u8; 16])
@@ -314,11 +314,13 @@ async fn a_wrong_password_does_not_get_through() {
         stream.write_all(b"hello").await.unwrap();
         let mut back = [0u8; 5];
         // The server drops a request it cannot open, so the read ends without an echo.
-        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut back)).await;
-        match read {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {}
-            Ok(Ok(_)) => panic!("{method}: a wrong password echoed"),
-        }
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut back))
+            .await
+            .unwrap_or_else(|_| panic!("{method}: still open after the deadline"));
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "{method}: a wrong password echoed"
+        );
         server.close(&runtime).await;
     }
 }
@@ -426,7 +428,7 @@ async fn a_replayed_request_is_refused() {
     let password = base64_16();
     let port = ours_testkit::free_port();
     let server_config = format!(
-        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "{method}", "password": "{password}"}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
+        r#"{{"inbounds": {{"in": {{"shadowsocks": {{"listen": "127.0.0.1:{port}", "method": "{method}", "password": "{password}"}}, "listener": {{"first_request": {{"timeout": "500ms"}}}}}}}}, "outbounds": {{"direct": {{"direct": null}}}}, "route": {{"final": {{"outbound": "direct"}}}}}}"#
     );
     let runtime = Runtime::new(&[]).unwrap();
     let server = Instance::new(
@@ -444,14 +446,7 @@ async fn a_replayed_request_is_refused() {
         &Destination::Socket(target),
     )
     .unwrap();
-    client
-        .write_all(
-            b"GET / HTTP/1.1
-
-",
-        )
-        .await
-        .unwrap();
+    client.write_all(b"hello").await.unwrap();
     client.flush().await.unwrap();
     drop(client);
     let mut request = Vec::new();
@@ -461,18 +456,18 @@ async fn a_replayed_request_is_refused() {
     let send = |request: Vec<u8>| async move {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         stream.write_all(&request).await.unwrap();
-        let mut back = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut back)).await;
-        back
+        let mut back = [0; 1];
+        tokio::time::timeout(Duration::from_secs(5), stream.read(&mut back))
+            .await
+            .expect("neither an answer nor a close")
+            .unwrap()
     };
-    assert!(
-        !send(request.clone()).await.is_empty(),
+    assert_eq!(
+        send(request.clone()).await,
+        1,
         "the first use of the salt gets an answer"
     );
-    assert!(
-        send(request).await.is_empty(),
-        "the replayed salt is refused"
-    );
+    assert_eq!(send(request).await, 0, "the replayed salt is refused");
     server.close(&runtime).await;
 }
 
@@ -531,8 +526,8 @@ async fn garbage_of_any_length_is_closed_at_the_deadline() {
         server.start(&runtime).await.unwrap();
 
         for garbage in [&[0x00, 0x01, 0x02, 0x03][..], &[0x5a; 256][..]] {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let start = std::time::Instant::now();
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(garbage).await.unwrap();
             let mut back = Vec::new();
             let read =
@@ -545,7 +540,7 @@ async fn garbage_of_any_length_is_closed_at_the_deadline() {
             }
             let after = start.elapsed();
             assert!(
-                after >= Duration::from_millis(400),
+                after >= Duration::from_millis(500),
                 "{method}, {len} bytes: closed after {after:?}, before the deadline"
             );
         }
@@ -578,18 +573,17 @@ async fn garbage_of_any_length_is_closed_at_the_deadline() {
     }
 }
 
-async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::error::Elapsed> {
+const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n";
+
+/// What the target gets of a client's first write, `REQUEST`.
+async fn shadowsocks_sniff_case(sniff: bool) -> Vec<u8> {
     let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_addr = target.local_addr().unwrap();
     let capture = ours_api::task::spawn(async move {
         let (mut stream, _) = target.accept().await.unwrap();
-        let mut data = vec![0; 1024];
-        let result =
-            tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut data)).await;
-        result.map(|n| {
-            data.truncate(n.unwrap());
-            data
-        })
+        let mut data = vec![0; REQUEST.len()];
+        stream.read_exact(&mut data).await.unwrap();
+        data
     });
     let port = ours_testkit::free_port();
     let rules = if sniff { r#"{"do": "sniff"}"# } else { "" };
@@ -624,14 +618,11 @@ async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::err
         target_addr.into(),
     );
     let mut client = outbound.connect_stream(&meta).await.unwrap();
-    client
-        .write_all(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n")
-        .await
-        .unwrap();
+    client.write_all(REQUEST).await.unwrap();
     client.flush().await.unwrap();
-    let captured = tokio::time::timeout(std::time::Duration::from_secs(2), capture)
+    let captured = tokio::time::timeout(Duration::from_secs(10), capture)
         .await
-        .unwrap()
+        .expect("the first request did not reach the target")
         .unwrap();
     server.close(&runtime).await;
     captured
@@ -639,19 +630,12 @@ async fn shadowsocks_sniff_case(sniff: bool) -> Result<Vec<u8>, tokio::time::err
 
 #[tokio::test]
 async fn shadowsocks_sniff_preserves_initial_payload() {
-    let captured = shadowsocks_sniff_case(true).await;
-    assert!(
-        captured.is_ok(),
-        "sniff consumed and dropped the first HTTP request: {captured:?}"
-    );
+    assert_eq!(shadowsocks_sniff_case(true).await, REQUEST);
 }
 
 #[tokio::test]
 async fn control_shadowsocks_without_sniff_preserves_payload() {
-    assert_eq!(
-        shadowsocks_sniff_case(false).await.unwrap(),
-        b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n"
-    );
+    assert_eq!(shadowsocks_sniff_case(false).await, REQUEST);
 }
 
 #[tokio::test]

@@ -46,30 +46,6 @@ async fn handshakes_past_half_the_limit_are_retried() {
         |_, _| async {},
     ));
 
-    // Forwards each client's packets to the server and keeps the first byte of each answer.
-    let relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let upstream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    upstream.connect(address).await.unwrap();
-    let relay_address = relay.local_addr().unwrap();
-    ours_api::task::spawn({
-        let upstream = Arc::clone(&upstream);
-        async move {
-            let mut buf = [0; 2048];
-            while let Ok((n, _)) = relay.recv_from(&mut buf).await {
-                let _ = upstream.send(&buf[..n]).await;
-            }
-        }
-    });
-    let (answers, mut answered) = tokio::sync::mpsc::unbounded_channel();
-    ours_api::task::spawn(async move {
-        let mut buf = [0; 2048];
-        while let Ok(n) = upstream.recv(&mut buf).await {
-            if n > 0 && answers.send(buf[0]).is_err() {
-                return;
-            }
-        }
-    });
-
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from_pem_slice(&data("ca.pem")).unwrap())
@@ -86,23 +62,35 @@ async fn handshakes_past_half_the_limit_are_retried() {
     let (mut retries, mut handshakes) = (0, 0);
     let mut connecting = Vec::new();
     for _ in 0..8 {
-        connecting.push(client.connect(relay_address, "example.com").unwrap());
-        // Each client's first answer, before the next one connects.
-        let first = tokio::time::timeout(Duration::from_secs(5), answered.recv())
-            .await
-            .expect("an answer to a new client")
-            .unwrap();
+        // Drops what the server answers, of which the first byte says how it took the client.
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        connecting.push(
+            client
+                .connect(silent.local_addr().unwrap(), "example.com")
+                .unwrap(),
+        );
+        let mut datagram = [0; 2048];
+        let first = tokio::time::timeout(Duration::from_secs(5), async {
+            let (length, _) = silent.recv_from(&mut datagram).await.unwrap();
+            let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            upstream
+                .send_to(&datagram[..length], address)
+                .await
+                .unwrap();
+            upstream.recv_from(&mut datagram).await.unwrap();
+            datagram[0]
+        })
+        .await
+        .expect("an answer to a new client");
         // A long header: 0x30 bits 3 for Retry, 0 for Initial (a handshake or a refusal).
         match (first & 0x80 != 0, first & 0x30) {
             (true, 0x30) => retries += 1,
             (true, 0) => handshakes += 1,
             other => panic!("unexpected answer {first:#04x} ({other:?})"),
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        while answered.try_recv().is_ok() {}
     }
     // Two take handshakes, the next two are retried with no state kept, and so are the rest:
-    // their Retry tokens never come back through this relay.
+    // their Retry tokens never come back.
     assert_eq!(
         (handshakes, retries),
         (2, 6),

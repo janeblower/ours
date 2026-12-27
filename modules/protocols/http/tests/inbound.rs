@@ -1151,17 +1151,22 @@ impl Outbound for Split {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_malformed_head_is_answered_with_400() {
+async fn a_malformed_head_is_answered_and_closed() {
     let pair = pair("http", "", false).await;
-    let mut stream = TcpStream::connect(("127.0.0.1", pair.port)).await.unwrap();
-    stream.write_all(b"GET / HTTP/9.9\r\n\r\n").await.unwrap();
-    let mut response = vec![0u8; 60];
-    let read = stream.read(&mut response).await.unwrap();
-    let text = String::from_utf8_lossy(&response[..read]);
-    assert!(
-        text.starts_with("HTTP/1.1 505 HTTP Version Not Supported\r\n"),
-        "{text}"
-    );
+    for (head, status) in [
+        ("GET / HTTP/9.9\r\n\r\n", "505 HTTP Version Not Supported"),
+        ("GET\r\n\r\n", "400 Bad Request"),
+        (
+            "GET http://a/ HTTP/1.1\r\nHost: a\r\nno colon\r\n\r\n",
+            "400 Bad Request",
+        ),
+    ] {
+        let text = until_closed(pair.port, head).await;
+        assert!(
+            text.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+            "{head:?}: {text}"
+        );
+    }
     pair.instance.close(&pair._runtime).await;
 }
 
@@ -1280,7 +1285,9 @@ async fn mixed_says_so_when_no_socks_handler_is_configured() {
     stream.write_all(&[5, 1, 0]).await.unwrap();
     // The connection closes without a byte of HTTP on it; a reset is the same answer.
     let mut response = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .expect("the connection was kept");
     assert!(
         response.is_empty(),
         "a SOCKS greeting is not answered as HTTP: {response:?}"

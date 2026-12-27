@@ -331,9 +331,6 @@ impl Drop for Runtime {
     }
 }
 
-/// Samples the CPU load of the shards every [`TICK`] until `stopped` disconnects: pinned, the busy
-/// share of each one's CPU from `/proc/stat`, which also counts the interrupts and other
-/// processes there; unpinned, the CPU time of the shard's thread.
 /// Trims the shard's buffer caches.
 async fn trim_caches() {
     let mut tick = tokio::time::interval(TRIM);
@@ -344,6 +341,9 @@ async fn trim_caches() {
     }
 }
 
+/// Samples the CPU load of the shards every [`TICK`] until `stopped` disconnects: pinned, the busy
+/// share of each one's CPU from `/proc/stat`, which also counts the interrupts and other
+/// processes there; unpinned, the CPU time of the shard's thread.
 fn monitor(
     balancer: &Balancer,
     layout: &Mutex<Layout>,

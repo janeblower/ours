@@ -190,4 +190,27 @@ mod tests {
     fn the_running_kernel_has_a_version() {
         assert!(super::kernel_version().is_some_and(|(major, _)| major >= 3));
     }
+
+    #[test]
+    fn a_key_of_the_wrong_length_never_reaches_the_kernel() {
+        use super::{Cipher, set_keys};
+        use std::os::fd::AsFd;
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for (cipher, len) in [
+            (Cipher::Aes128Gcm, 16),
+            (Cipher::Aes256Gcm, 32),
+            (Cipher::Chacha20Poly1305, 32),
+        ] {
+            let set = |len| set_keys(socket.as_fd(), true, cipher, &vec![0; len], &[0; 12], 0);
+            for wrong in [0, len - 1, len + 1] {
+                assert_eq!(
+                    set(wrong).unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidInput,
+                    "{cipher:?}, {wrong} bytes"
+                );
+            }
+            // A listening socket takes no keys: this refusal is the kernel's.
+            assert!(set(len).unwrap_err().raw_os_error().is_some(), "{cipher:?}");
+        }
+    }
 }

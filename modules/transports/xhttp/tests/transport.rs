@@ -274,7 +274,7 @@ async fn xmux_rotates_requests_and_bounds_concurrency() {
     accept.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn silent_http_preface_expires() {
     let setup = Setup {
         handshake_timeout: std::time::Duration::from_millis(20),
@@ -385,7 +385,8 @@ async fn relays_move_whole_buffers_in_every_mode() {
     }
 }
 
-/// A packet-up session with its server-side connection handed back on a channel.
+/// A packet-up session with its server-side connection handed back on a channel. Its HTTP
+/// connections are in memory, so its tests can run on a paused clock.
 async fn packet_session(
     version: &str,
 ) -> (
@@ -405,8 +406,7 @@ async fn packet_session_with(
     ours_transport_api::Connection,
     ours_mod_transport_xhttp::Client,
 ) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let addr = "127.0.0.1:1".parse().unwrap();
     let options = Config {
         path: "/test".into(),
         http_version: version.into(),
@@ -419,21 +419,20 @@ async fn packet_session_with(
     };
     let server = Arc::new(ours_mod_transport_xhttp::Server::new(&options, server_setup).unwrap());
     let (tx, mut accepted) = tokio::sync::mpsc::channel(1);
-    ours_api::task::spawn(async move {
-        loop {
-            let (io, peer) = listener.accept().await.unwrap();
-            let (server, tx) = (Arc::clone(&server), tx.clone());
+    let client = ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
+    let dial: ours_transport_api::Dial = Arc::new(move || {
+        let (server, tx) = (Arc::clone(&server), tx.clone());
+        Box::pin(async move {
+            let (near, far) = tokio::io::duplex(1 << 20);
             ours_api::task::spawn(async move {
-                let mut incoming = server.accept_session(Stream::Tcp(io), peer).await.unwrap();
+                let far = Stream::Boxed(Box::new(far));
+                let mut incoming = server.accept_session(far, addr).await.unwrap();
                 while let Some(Ok(c)) = incoming.receiver.recv().await {
                     let _ = tx.send(c).await;
                 }
             });
-        }
-    });
-    let client = ours_mod_transport_xhttp::Client::new(&options, &Setup::default()).unwrap();
-    let dial: ours_transport_api::Dial = Arc::new(move || {
-        Box::pin(async move { Ok(Stream::Tcp(tokio::net::TcpStream::connect(addr).await?)) })
+            Ok(Stream::Boxed(Box::new(near)))
+        })
     });
     let r = Request::new(ours_api::Destination::Socket(addr));
     let near = client
@@ -447,7 +446,7 @@ async fn packet_session_with(
     (near, far, client)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_download_outlives_any_pause_in_the_upload() {
     for version in ["1.1", "2"] {
         let (mut near, mut far, _client) = packet_session(version).await;
@@ -461,9 +460,7 @@ async fn a_download_outlives_any_pause_in_the_upload() {
             waiting.is_err(),
             "{version}: the upload read ended before any upload: {waiting:?}"
         );
-        tokio::time::pause();
-        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
-        tokio::time::resume();
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         let exchange = async {
             far.stream.write_all(b"down").await.unwrap();
             far.stream.flush().await.unwrap();
@@ -481,7 +478,7 @@ async fn a_download_outlives_any_pause_in_the_upload() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_closed_download_ends_the_session() {
     for version in ["1.1", "2"] {
         let (near, mut far, client) = packet_session(version).await;
@@ -498,7 +495,7 @@ async fn a_closed_download_ends_the_session() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_reader_holds_the_upload_back_instead_of_breaking_it() {
     for version in ["1.1", "2"] {
         let (near, mut far, _client) = packet_session(version).await;
@@ -536,7 +533,7 @@ async fn a_slow_reader_holds_the_upload_back_instead_of_breaking_it() {
 }
 
 /// Xray's default pause between requests would hold a busy connection to 1 MB per 30 ms.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_busy_upload_does_not_wait_out_the_default_pause() {
     for version in ["1.1", "2"] {
         let (near, mut far, _client) = packet_session_with(version, &Setup::default(), 0).await;
@@ -546,7 +543,7 @@ async fn a_busy_upload_does_not_wait_out_the_default_pause() {
             w.write_all(&vec![7u8; total]).await.unwrap();
             w
         });
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let mut got = vec![0; total];
         far.stream.read_exact(&mut got).await.unwrap();
         let took = started.elapsed();
@@ -558,7 +555,7 @@ async fn a_busy_upload_does_not_wait_out_the_default_pause() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn uploads_resume_after_pauses_longer_than_the_handshake_timeout() {
     let setup = Setup {
         handshake_timeout: std::time::Duration::from_millis(300),
@@ -928,11 +925,14 @@ async fn a_carrier_that_fails_a_session_leaves_the_pool() {
         .unwrap();
     drop(echo(first).await);
     carrier.abort();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(
-        client.reuse(request.clone()).await.unwrap().is_none(),
-        "the dead carrier cannot open a session"
-    );
+    let given_up = async {
+        while client.reuse(request.clone()).await.unwrap().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), given_up)
+        .await
+        .expect("the dead carrier cannot open a session");
     let second = client
         .connect_dial(dial().await.unwrap(), request.clone(), Arc::clone(&dial))
         .await

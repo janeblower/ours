@@ -992,9 +992,10 @@ mod tests {
         out
     }
 
-    /// Handshake and transport messages cut short, garbled or padded are dropped, never a
-    /// panic. MAC1 is keyed by the receiver's public key, which anyone may know: each garbled
-    /// handshake message gets a valid one, so it reaches Noise.
+    /// Handshake and transport messages cut short or garbled are dropped, never a panic. MAC1 is
+    /// keyed by the receiver's public key, which anyone may know: each garbled handshake message
+    /// gets a valid one, so it reaches Noise, which vouches for all but the type and the sender's
+    /// index.
     #[test]
     fn hostile_messages_are_dropped() {
         let (one, two) = pair();
@@ -1033,18 +1034,26 @@ mod tests {
 
         let template = initiation();
         crate::hostile::hostile_inputs(&template, |bytes| {
-            let mut message = transplant(&template, bytes, &initiation());
+            let fresh = initiation();
+            let mut message = transplant(&template, bytes, &fresh);
+            let garbled = message.len() < fresh.len() || message[8..116] != fresh[8..116];
             remac(&mut message, &one.peers[0].keys.mac1_key);
             for (kind, under_load) in all.iter().flat_map(|&kind| [(kind, false), (kind, true)]) {
                 allow_initiation();
-                two.handshake(&mut message.clone(), kind, 0, a, under_load);
+                let handled = two.handshake(&mut message.clone(), kind, 0, a, under_load);
+                assert!(handled.derived.is_none() || (kind == Kind::Initiation && !garbled));
             }
         });
         let template = response();
         crate::hostile::hostile_inputs(&template, |bytes| {
-            let mut message = transplant(&template, bytes, &response());
+            let fresh = response();
+            let mut message = transplant(&template, bytes, &fresh);
+            let garbled = message.len() < fresh.len()
+                || message[1..4] != fresh[1..4]
+                || message[8..60] != fresh[8..60];
             remac(&mut message, &two.peers[0].keys.mac1_key);
-            one.handshake(&mut message, Kind::Response, 0, b, false);
+            let handled = one.handshake(&mut message, Kind::Response, 0, b, false);
+            assert_eq!(handled.derived.is_none(), garbled);
         });
         let cookie = || {
             allow_initiation();
@@ -1071,13 +1080,17 @@ mod tests {
         let sealed = || sealed(&one.sending(&one.peers[0]).unwrap(), &[0x45; 20]);
         let template = sealed();
         crate::hostile::hostile_inputs(&template, |bytes| {
-            let mut message = transplant(&template, bytes, &sealed());
+            let fresh = sealed();
+            let mut message = transplant(&template, bytes, &fresh);
+            let whole = message.get(4..) == Some(&fresh[4..]);
             let Some((peer, keypair)) =
                 crate::session::receiver(&message).and_then(|index| two.transport(index))
             else {
                 return;
             };
-            if let Some((counter, len)) = keypair.open(&mut message)
+            let opened = keypair.open(&mut message);
+            assert_eq!(opened.is_some(), whole);
+            if let Some((counter, len)) = opened
                 && keypair.accept(counter)
             {
                 two.received(&peer, &keypair, a, len > 0, Instant::now());
@@ -1209,10 +1222,7 @@ mod tests {
     fn a_session_past_reject_after_takes_no_data() {
         let keys = Keys::new();
         let one = keys.one(Arc::new(Vanilla));
-        let two = keys.two(Arc::new(Vanilla)).with_timings(Timings {
-            reject_after: Range::one(1),
-            ..Timings::default()
-        });
+        let two = keys.two(Arc::new(Vanilla));
         let now = Instant::now();
         let mut initiation = one
             .initiate(&one.peers[0], now, false)
@@ -1237,7 +1247,11 @@ mod tests {
             false,
         );
         assert!(transport(&one, &two, b"ping", "192.0.2.1:1").is_some());
-        std::thread::sleep(Duration::from_millis(1100));
+        // The session goes on in a device that lets one live for no time at all.
+        let two = two.with_timings(Timings {
+            reject_after: Range::one(0),
+            ..Timings::default()
+        });
         assert!(
             transport(&one, &two, b"late", "192.0.2.1:1").is_none(),
             "a session past reject-after opened data"
@@ -1273,6 +1287,103 @@ mod tests {
             initiations <= MAX_HANDSHAKE_ATTEMPTS as usize + 2,
             "{initiations} initiations to a peer that never answers"
         );
+        assert!(
+            initiations > MAX_HANDSHAKE_ATTEMPTS as usize,
+            "gave up after {initiations} initiations"
+        );
+    }
+
+    /// `one` and `two` after a handshake `one` began and data from it, all just now.
+    fn connected(one: &Device, two: &Device) {
+        let (a, b) = ("192.0.2.1:1", "192.0.2.2:2");
+        let mut initiation = one
+            .initiate(&one.peers[0], Instant::now(), true)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut response = two
+            .handshake(
+                &mut initiation,
+                Kind::Initiation,
+                0,
+                a.parse().unwrap(),
+                false,
+            )
+            .reply
+            .unwrap();
+        one.handshake(&mut response, Kind::Response, 0, b.parse().unwrap(), false);
+        transport(one, two, b"ping", a).unwrap();
+    }
+
+    /// The whitepaper's passive keepalive, section 6.5: whoever got data and sent nothing back
+    /// says so after ten seconds, once; the persistent one goes on.
+    #[test]
+    fn a_quiet_receiver_sends_a_keepalive() {
+        let keys = Keys::new();
+        let (one, two) = (keys.one(Arc::new(Vanilla)), keys.two(Arc::new(Vanilla)));
+        connected(&one, &two);
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(two.tick(at(5)), []);
+        assert_eq!(two.tick(at(11)), [Action::Keepalive(0)]);
+        two.sent(&two.peers[0], false, at(11));
+        assert_eq!(two.tick(at(30)), []);
+
+        let config = PeerConfig {
+            public: StaticKeys::new(keys.a).public,
+            psk: keys.psk,
+            endpoint: two.peers[0].endpoint(),
+            persistent_keepalive: Some(Range::one(25)),
+            ..Default::default()
+        };
+        let two = Device::new(keys.b, &[config], Arc::new(Plain), Arc::new(Vanilla)).unwrap();
+        std::thread::sleep(HANDSHAKE_INITIATION_RATE);
+        connected(&one, &two);
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        two.sent(&two.peers[0], false, at(0));
+        assert!(two.tick(at(10)).is_empty());
+        for round in 1..4 {
+            assert!(two.tick(at(26 * round - 2)).is_empty(), "round {round}");
+            let due = two.tick(at(26 * round));
+            assert_eq!(due, [Action::Keepalive(0)], "round {round}");
+            two.sent(&two.peers[0], false, at(26 * round));
+        }
+    }
+
+    /// Keys nobody renewed are gone three times the reject-after later (section 6.3), and the
+    /// indices their messages came under with them.
+    #[test]
+    fn a_dead_session_is_wiped() {
+        let (one, two) = pair();
+        connected(&one, &two);
+        let at = |seconds| Instant::now() + Duration::from_secs(seconds);
+        two.tick(at(530));
+        assert!(two.peers[0].handshake().is_some());
+        assert!(!read(&two.indices).is_empty());
+        two.tick(at(541));
+        assert!(two.peers[0].handshake().is_none());
+        assert!(
+            !read(&two.indices)
+                .values()
+                .any(|slot| matches!(slot, Slot::Keypair(..)))
+        );
+        assert!(transport(&one, &two, b"late", "192.0.2.1:1").is_none());
+    }
+
+    #[test]
+    fn packets_staged_past_the_limit_push_out_the_oldest() {
+        let (one, _) = pair();
+        for index in 0..=MAX_STAGED {
+            one.peers[0].stage(vec![index as u8]);
+        }
+        let staged = one.peers[0].take_staged();
+        assert_eq!(staged.len(), MAX_STAGED);
+        assert_eq!(
+            (&staged[0][..], staged.back()),
+            (&[1][..], Some(&vec![128]))
+        );
+        assert!(one.peers[0].take_staged().is_empty());
     }
 
     #[test]

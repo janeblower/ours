@@ -136,10 +136,10 @@ impl Pipe {
     /// Grows the pipe, once, if fewer than [`MAX_GROWN`] pipes are large. A refusal, such as the
     /// per-user limit on pipe memory, leaves it as it is.
     fn grow(&mut self) {
-        self.grow_counted(&GROWN);
+        self.resize_counted(&GROWN, LARGE_PIPE);
     }
 
-    fn grow_counted(&mut self, count: &'static AtomicUsize) {
+    fn resize_counted(&mut self, count: &'static AtomicUsize, size: usize) {
         if self.grown {
             return;
         }
@@ -150,7 +150,7 @@ impl Pipe {
         {
             return;
         }
-        match fcntl_setpipe_size(&self.write, LARGE_PIPE) {
+        match fcntl_setpipe_size(&self.write, size) {
             Ok(capacity) => {
                 self.capacity = capacity;
                 self.counted = Some(count);
@@ -438,16 +438,20 @@ mod tests {
 
     #[test]
     fn only_so_many_pipes_are_large_at_once() {
+        // Resized to less than they have, which the kernel grants always: it bounds the pipe
+        // memory of a user over all processes, and refuses more once others hold that much.
+        let page = fcntl_setpipe_size(&Pipe::new().unwrap().write, 1).unwrap();
         let count: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
         let mut pipes: Vec<Pipe> = (0..MAX_GROWN + 1).map(|_| Pipe::new().unwrap()).collect();
-        let initial = pipes[0].capacity;
+        let resized = |pipe: &Pipe| fcntl_getpipe_size(&pipe.read).unwrap() == page;
+        assert!(!pipes.iter().any(resized));
         for pipe in &mut pipes {
-            pipe.grow_counted(count);
+            pipe.resize_counted(count, page);
         }
-        let large = pipes.iter().filter(|pipe| pipe.capacity > initial).count();
+        let large = pipes.iter().filter(|pipe| resized(pipe)).count();
         assert_eq!((large, count.load(Relaxed)), (MAX_GROWN, MAX_GROWN));
-        assert_eq!(
-            pipes[MAX_GROWN].capacity, initial,
+        assert!(
+            !resized(&pipes[MAX_GROWN]),
             "the one past the limit stays small"
         );
 
@@ -458,8 +462,8 @@ mod tests {
             "dropping a large pipe frees its place"
         );
         let mut more = Pipe::new().unwrap();
-        more.grow_counted(count);
-        assert!(more.capacity > initial);
+        more.resize_counted(count, page);
+        assert!(resized(&more));
     }
 
     #[test]
@@ -467,7 +471,13 @@ mod tests {
         let mut pipe = Pipe::new().unwrap();
         let initial = pipe.capacity;
         pipe.grow();
-        assert_eq!(pipe.capacity, LARGE_PIPE.max(initial));
+        if pipe.capacity == initial {
+            // Other processes hold all the pipe memory of the user: another is refused too.
+            let other = Pipe::new().unwrap();
+            assert!(fcntl_setpipe_size(&other.write, LARGE_PIPE).is_err());
+        } else {
+            assert_eq!(pipe.capacity, LARGE_PIPE);
+        }
         assert_eq!(pipe.capacity, fcntl_getpipe_size(&pipe.read).unwrap());
     }
 }

@@ -381,4 +381,74 @@ mod tests {
             records.end().unwrap();
         }
     }
+
+    fn hello(secret: &[u8; 16], time: u32) -> Vec<u8> {
+        let mut record = vec![HANDSHAKE, 3, 1, 0, 71, 1, 0, 0, 67, 3, 3];
+        record.extend_from_slice(&[0; 32]);
+        record.push(32);
+        record.resize(HEADER + 71, 9);
+        let mut random = hmac(secret, &[&record]);
+        for (byte, time) in random[28..].iter_mut().zip(time.to_le_bytes()) {
+            *byte ^= time;
+        }
+        record[RANDOM].copy_from_slice(&random);
+        record
+    }
+
+    #[test]
+    fn a_hello_is_good_for_two_minutes_either_side() {
+        let (secret, time) = ([1; 16], 1_700_000_000u64);
+        let hello = Hello::parse(&hello(&secret, time as u32)).unwrap();
+        for (now, good) in [
+            (time - 121, false),
+            (time - 120, true),
+            (time + 120, true),
+            (time + 121, false),
+        ] {
+            assert_eq!(hello.signed_by(&secret, now), good, "{now}");
+        }
+        assert!(!hello.signed_by(&[2; 16], time));
+        for at in 0..28 {
+            let mut record = self::hello(&secret, time as u32);
+            record[RANDOM.start + at] ^= 1;
+            assert!(
+                !Hello::parse(&record).unwrap().signed_by(&secret, time),
+                "byte {at} of the signature is not checked"
+            );
+        }
+    }
+
+    /// A random stays known through one turn of the sets, which is as long as its hello can be
+    /// good, and is let go at the next.
+    #[test]
+    fn a_random_is_kept_while_its_hello_is_good() {
+        let seen = Seen::new();
+        let age = || lock(&seen.sets).since -= Duration::from_secs(2 * SKEW);
+        assert!(seen.insert([1; 32]));
+        assert!(!seen.insert([1; 32]));
+        age();
+        assert!(!seen.insert([1; 32]), "forgotten at the first turn");
+        age();
+        assert!(seen.insert([1; 32]), "kept for ever");
+    }
+
+    #[test]
+    fn records_tls_would_not_send_are_refused() {
+        let open = |bytes: &[u8]| {
+            let mut records = Records::new(Stream::Boxed(Box::new(tokio::io::duplex(1).0)));
+            records.open(bytes, &mut Vec::new()).map(|()| records)
+        };
+        for header in [
+            [HANDSHAKE, 3, 3, 0, 1],
+            [APPLICATION_DATA, 3, 1, 0, 1],
+            [APPLICATION_DATA, 3, 3, 0x41, 1],
+        ] {
+            assert!(open(&header).is_err(), "{header:?}");
+        }
+        for (cut, clean) in [(0, true), (3, false), (5, false), (6, false), (7, true)] {
+            let records = open(&[APPLICATION_DATA, 3, 3, 0, 2, 8, 9][..cut]).unwrap();
+            assert_eq!(records.end().is_ok(), clean, "an end after {cut} bytes");
+        }
+        assert!(open(&[APPLICATION_DATA, 3, 3, 0x41, 0]).is_ok());
+    }
 }

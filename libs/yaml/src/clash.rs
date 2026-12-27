@@ -2,7 +2,7 @@
 //! ignored, the first document read.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ours_json::{Member, Node, Number, Value};
 use saphyr_parser::{Event, Parser, ScalarStyle, StrInput};
@@ -111,8 +111,11 @@ impl<'a> Reader<'a> {
                 Ok(self.anchor(anchor, start, Value::Array(items)))
             }
             Event::MappingStart(anchor, _) => {
-                let mut members: Vec<Member> = Vec::new();
+                // A key written again takes the last place and leaves none in its first.
+                let mut members: Vec<Option<Member>> = Vec::new();
+                let mut places: HashMap<String, usize> = HashMap::new();
                 let mut merged: Vec<Member> = Vec::new();
+                let mut merged_keys: HashSet<String> = HashSet::new();
                 loop {
                     let key = match self.next()? {
                         Event::MappingEnd => break,
@@ -138,22 +141,21 @@ impl<'a> Reader<'a> {
                                 return Err("a merge key takes mappings".to_string());
                             };
                             for member in source {
-                                if !merged.iter().any(|existing| existing.key == member.key) {
+                                if merged_keys.insert(member.key.clone()) {
                                     merged.push(member);
                                 }
                             }
                         }
                         continue;
                     }
-                    members.retain(|member| member.key != key);
-                    members.push(Member::new(key, value));
+                    if let Some(first) = places.insert(key.clone(), members.len()) {
+                        members[first] = None;
+                    }
+                    members.push(Some(Member::new(key, value)));
                 }
                 // Keys written in the mapping win over merged ones.
-                for member in merged {
-                    if !members.iter().any(|existing| existing.key == member.key) {
-                        members.push(member);
-                    }
-                }
+                merged.retain(|member| !places.contains_key(&member.key));
+                let members = members.into_iter().flatten().chain(merged).collect();
                 Ok(self.anchor(anchor, start, Value::Object(members)))
             }
             _ => Err("unexpected YAML event".to_string()),
@@ -198,6 +200,33 @@ mod tests {
             text,
             r#"{"base":{"a":1,"b":"x"},"derived":{"b":"y","a":1},"copy":{"a":1,"b":"x"},"port":"443","empty":null}"#
         );
+    }
+
+    /// A password or an id that looks like a number must not lose a digit of it.
+    #[test]
+    fn plain_scalars_keep_what_a_number_would_lose() {
+        for (text, value) in [
+            ("443", Value::Number(Number::from_literal("443"))),
+            ("-1", Value::Number(Number::from_literal("-1"))),
+            ("0123", Value::String("0123".into())),
+            ("1e5", Value::String("1e5".into())),
+            ("1.50", Value::String("1.50".into())),
+            ("0x1F", Value::String("0x1F".into())),
+            ("'443'", Value::String("443".into())),
+            ("True", Value::Bool(true)),
+            ("~", Value::Null),
+        ] {
+            assert_eq!(parse(text).unwrap(), value, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_key_takes_its_last_value_and_place() {
+        let value =
+            parse("m: &m {a: 0, d: 4}\nx:\n  a: 1\n  <<: [*m, {d: 5, e: 6}]\n  b: 2\n  a: 3\n");
+        let mut text = String::new();
+        ours_json::write_compact(&mut text, &value.unwrap());
+        assert_eq!(text, r#"{"m":{"a":0,"d":4},"x":{"b":2,"a":3,"d":4,"e":6}}"#);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ours_clock::{Clock, ClockOffset};
 use ours_codec::types::Listable;
 use ours_config::options::ServerOptions;
 use ours_mod_tls::CertificateOptions;
@@ -123,12 +124,18 @@ async fn setup() -> Setup {
 }
 
 async fn setup_with(kernel: (bool, bool)) -> Setup {
-    setup_full(kernel, "").await
+    setup_full(kernel, "", 0, Clock::default()).await
 }
 
 /// With `mldsa65_seed`: the site then sends a chain long enough for the signed certificate, as
-/// real sites do.
-async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
+/// real sites do. The server's time is that of `clock`, and a client's may be `max_apart` seconds
+/// from it, any if 0.
+async fn setup_full(
+    kernel: (bool, bool),
+    mldsa65_seed: &str,
+    max_apart: i64,
+    clock: Clock,
+) -> Setup {
     let (site_address, site_connections) = if mldsa65_seed.is_empty() {
         let site = Server::new(&InboundTLSOptions {
             certificate: Listable(vec![text("server.pem")]),
@@ -154,7 +161,7 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
             },
             private_key: base64_url(&private.to_bytes()),
             short_id: Listable(vec!["0123".to_string(), String::new()]),
-            max_time_difference: Default::default(),
+            max_time_difference: ours_codec::types::Duration::from_secs(max_apart),
             mldsa65_seed: mldsa65_seed.to_string(),
         }),
         ktls: ours_tls_options::Ktls {
@@ -163,7 +170,7 @@ async fn setup_full(kernel: (bool, bool), mldsa65_seed: &str) -> Setup {
         },
         ..Default::default()
     };
-    let (reality, _) = serve(Server::new(&options).unwrap()).await;
+    let (reality, _) = serve(Server::timed(&options, clock, None).unwrap()).await;
     Setup {
         reality,
         site_connections,
@@ -248,7 +255,7 @@ fn signed_client(public_key: &str, mldsa65_verify: &str) -> Client {
 async fn an_mldsa65_signed_handshake_is_checked_by_clients_that_know_the_key() {
     let verify = base64_url(&ours_tls13::keypair::mldsa65_public_key(&[0xe8; 32]));
     let seed = base64_url(&[0xe8; 32]);
-    let signing = setup_full((false, false), &seed).await;
+    let signing = setup_full((false, false), &seed, 0, Clock::default()).await;
     for fingerprint in ["chrome", "firefox", "safari"] {
         let mut options = client_options(
             fingerprint,
@@ -410,8 +417,40 @@ async fn strangers_reach_the_site() {
         .await
         .unwrap();
     echo(&mut stream, b"to the site").await;
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(setup.site_connections.load(Ordering::SeqCst) >= 1);
+}
+
+/// A hello sent again later, as whoever recorded one would, is a stranger's: `max_time_difference`
+/// lets in only clients whose time is near the server's, on either side of it.
+#[tokio::test]
+async fn a_hello_of_another_time_reaches_the_site() {
+    const HOUR: i64 = 3600;
+    for (max_apart, ahead, let_in) in [
+        (60, 0, true),
+        (60, HOUR, false),
+        (60, -HOUR, false),
+        (2 * HOUR, HOUR, true),
+        (0, HOUR, true),
+    ] {
+        let clock = Clock::default();
+        clock.set_offset(ClockOffset::from_nanos(i128::from(ahead) * 1_000_000_000));
+        let setup = setup_full((false, false), "", max_apart, clock).await;
+        let tcp = TcpStream::connect(setup.reality).await.unwrap();
+        let connected = client("chrome", &setup.public_key, "0123")
+            .connect(tcp)
+            .await;
+        let case = format!("{ahead} s apart, {max_apart} s allowed");
+        match connected {
+            Ok(mut stream) => {
+                assert!(let_in, "{case}: let in");
+                echo(&mut stream, b"through REALITY").await;
+            }
+            Err(error) => assert!(
+                !let_in && error.to_string().contains("max_time_difference"),
+                "{case}: {error}"
+            ),
+        }
+    }
 }
 
 #[test]

@@ -273,6 +273,10 @@ fn rewrite(packet: &mut [u8], parsed: &Parsed, source: bool, address: IpAddr, ne
     if !skip_transport {
         adjust(packet, checksum_at, old_address, new_address);
         adjust(packet, checksum_at, &old_port, &new_port.to_be_bytes());
+        // Zero says a datagram has no checksum, which IPv6 drops: RFC 768 sends its other form.
+        if parsed.protocol == UDP && port(packet, checksum_at) == 0 {
+            packet[checksum_at..checksum_at + 2].fill(0xff);
+        }
     }
     if !parsed.v6 {
         adjust(packet, 10, old_address, new_address);
@@ -712,6 +716,37 @@ mod tests {
             nat.flow(UDP, SocketAddr::new("10.0.0.2".parse().unwrap(), nat_port))
                 .is_none()
         );
+    }
+
+    /// Over every value the checksum can come to: a rewritten one is right and never the zero
+    /// that says there is none.
+    #[test]
+    fn a_rewritten_udp_checksum_is_never_zero() {
+        let nat = Nat::new(vec!["fd00::1".parse().unwrap()], Duration::from_secs(60));
+        nat.listen(true, 7000, 7001);
+        let now = Instant::now();
+        let ip = |text: &str| text.parse::<std::net::Ipv6Addr>().unwrap().octets();
+        let (from, to) = (ip("fd00::2"), ip("2001:db8::1"));
+        let mut packet = vec![0u8; 50];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&10u16.to_be_bytes());
+        packet[6] = UDP;
+        packet[8..24].copy_from_slice(&from);
+        packet[24..40].copy_from_slice(&to);
+        packet[40..42].copy_from_slice(&5555u16.to_be_bytes());
+        packet[42..44].copy_from_slice(&53u16.to_be_bytes());
+        packet[44..46].copy_from_slice(&10u16.to_be_bytes());
+        for word in 0..=u16::MAX {
+            let mut packet = packet.clone();
+            packet[48..].copy_from_slice(&word.to_be_bytes());
+            let checksum = !fold(sum(&packet[40..], pseudo(&from, &to, UDP, 10)));
+            let checksum = if checksum == 0 { 0xffff } else { checksum };
+            packet[46..48].copy_from_slice(&checksum.to_be_bytes());
+            assert!(nat.inbound(&mut packet, now));
+            assert_ne!(port(&packet, 46), 0, "payload {word:#06x}");
+            let pseudo = pseudo(&packet[8..24], &packet[24..40], UDP, 10);
+            assert_eq!(fold(sum(&packet[40..], pseudo)), 0xffff);
+        }
     }
 
     fn tcp4(source: SocketAddr, destination: SocketAddr, flags: u8) -> Vec<u8> {

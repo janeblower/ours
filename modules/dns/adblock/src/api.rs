@@ -246,6 +246,8 @@ impl Endpoints {
         let mut lists = Vec::new();
         for (entry, allow) in options.every_list() {
             let loaded = shared.loaded_for(&entry.source, allow);
+            // Before the rules, which an update stores first: one shown as over shows its rules.
+            let status = loaded.as_ref().map(|loaded| loaded.status());
             let compiled = loaded
                 .as_ref()
                 .and_then(|loaded| loaded.compiled.load_full());
@@ -257,7 +259,7 @@ impl Endpoints {
                 // A file may be any on the host, not a list at all.
                 matches!(entry.source, Source::Url { .. }),
                 compiled.as_deref(),
-                loaded.map(|loaded| loaded.status()),
+                status,
             ));
         }
         if let Some(rules) = engine.lists.iter().find(|list| &*list.name == crate::RULES) {

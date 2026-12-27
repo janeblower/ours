@@ -198,12 +198,15 @@ mod tests {
     fn now_follows_the_offset() {
         let clock = Clock::default();
         let other = Clock::default();
+        let before = SystemTime::now();
         clock.set_offset(ClockOffset::from_nanos(-3_600_000_000_000));
         assert_eq!(other.offset(), ClockOffset::default());
-        let behind = SystemTime::now().duration_since(clock.now()).unwrap();
+        let ahead = clock.now() + Duration::from_secs(3600);
+        let after = SystemTime::now();
+        let slack = Duration::from_secs(1);
         assert!(
-            behind >= Duration::from_secs(3599) && behind <= Duration::from_secs(3601),
-            "{behind:?}"
+            before - slack <= ahead && ahead <= after + slack,
+            "{ahead:?} is not between {before:?} and {after:?}"
         );
         clock.set_offset(ClockOffset::from_nanos(i128::MAX));
         assert_eq!(clock.offset().as_nanos(), i128::from(i64::MAX));
@@ -221,6 +224,18 @@ mod tests {
         assert_eq!(clock.at(stepped, later), time + Duration::from_secs(10));
         clock.set_offset(ClockOffset::default());
         assert_eq!(clock.at(stepped, later), stepped);
+    }
+
+    /// The first is RFC 9110's own example, section 5.6.7.
+    #[test]
+    fn http_dates_are_written_as_the_rfc_has_them() {
+        for (seconds, date) in [
+            (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (1_709_251_199, "Thu, 29 Feb 2024 23:59:59 GMT"),
+        ] {
+            assert_eq!(http_date(seconds), date);
+        }
     }
 
     #[test]

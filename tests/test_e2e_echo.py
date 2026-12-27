@@ -6,15 +6,15 @@ import time
 import unittest
 from pathlib import Path
 
+from ports import free_port
+
 ECHO = Path(__file__).resolve().parent / "e2e/bin/udp_batch.py"
 
 
 class Echo(unittest.TestCase):
     def test_an_empty_datagram_does_not_overtake_the_data(self):
         """`socat -` ends its input with an empty datagram and stops at the first empty reply."""
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
-            free.bind(("127.0.0.1", 0))
-            address = free.getsockname()
+        address = ("127.0.0.1", free_port())
         server = subprocess.Popen([sys.executable, ECHO, "echo", address[0], str(address[1])])
         self.addCleanup(server.wait)
         self.addCleanup(server.kill)

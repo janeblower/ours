@@ -142,15 +142,20 @@ impl Client {
     ) -> io::Result<ReleasedStream> {
         let mut last_error = None;
         for _ in 0..2 {
-            let session = self.offer(metadata).await?;
-            match session.open().await {
+            let mut place = Place {
+                client: Arc::clone(self),
+                session: self.offer(metadata).await?,
+                keep: false,
+            };
+            match place.session.open().await {
                 Ok(stream) => {
-                    return Ok(ReleasedStream::new(Arc::clone(self), session, stream, keep));
+                    place.keep = keep;
+                    return Ok(ReleasedStream {
+                        _place: place,
+                        stream,
+                    });
                 }
-                Err(error) => {
-                    self.release(&session, false);
-                    last_error = Some(error);
-                }
+                Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.unwrap_or_else(|| io::Error::other("multiplex: no session")))
@@ -368,34 +373,24 @@ impl Client {
     }
 }
 
-/// A stream from the pool: its place in the session's stream count returns when it goes.
-pub struct ReleasedStream {
+/// A place in a session's stream count, returned when it goes: also when whoever waits for the
+/// stream to open gives up.
+struct Place {
     client: Arc<Client>,
     session: Arc<AnySession>,
-    stream: Box<dyn Splice>,
     keep: bool,
 }
 
-impl ReleasedStream {
-    fn new(
-        client: Arc<Client>,
-        session: Arc<AnySession>,
-        stream: Box<dyn Splice>,
-        keep: bool,
-    ) -> ReleasedStream {
-        ReleasedStream {
-            client,
-            session,
-            stream,
-            keep,
-        }
-    }
-}
-
-impl Drop for ReleasedStream {
+impl Drop for Place {
     fn drop(&mut self) {
         self.client.release(&self.session, self.keep);
     }
+}
+
+/// A stream from the pool: its place in the session's stream count returns when it goes.
+pub struct ReleasedStream {
+    _place: Place,
+    stream: Box<dyn Splice>,
 }
 
 impl AsyncRead for ReleasedStream {

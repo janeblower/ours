@@ -104,11 +104,8 @@ mod tests {
         }));
         let mut flow = udp::server(transport, vec![1]);
         let result = std::future::poll_fn(|cx| flow.poll_recv(cx)).await;
-        assert!(
-            polls.load(std::sync::atomic::Ordering::SeqCst) <= 1,
-            "EOF polled {} times; result={result:?}",
-            polls.load(std::sync::atomic::Ordering::SeqCst)
-        );
+        assert!(result.is_err(), "a packet cut off by the end: {result:?}");
+        assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

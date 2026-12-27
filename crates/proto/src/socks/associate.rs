@@ -384,6 +384,42 @@ mod tests {
         assert_eq!(&back[used..len], b"answer");
     }
 
+    /// An inbound knows the client's address and not its port: the first datagram from there shows
+    /// it, and from then on nobody else is heard.
+    #[tokio::test]
+    async fn only_the_client_s_own_socket_is_heard() {
+        let (server, client) = pair().await;
+        let (control, _held) = control().await;
+        let mut associate = Associate::server(
+            server,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Stream::Tcp(control),
+            false,
+        );
+        let address = associate.local_addr().unwrap();
+        let elsewhere = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let destination = Destination::Socket("192.0.2.7:53".parse().unwrap());
+        for (from, payload) in [
+            (&elsewhere, "elsewhere"),
+            (&client, "first"),
+            (&elsewhere, "elsewhere"),
+            (&neighbour, "neighbour"),
+            (&client, "second"),
+        ] {
+            from.send_to(&frame(&destination, payload.as_bytes()), address)
+                .await
+                .unwrap();
+        }
+        for want in ["first", "second"] {
+            let (packet, _) = std::future::poll_fn(|cx| associate.poll_recv(cx))
+                .await
+                .unwrap();
+            assert_eq!(std::str::from_utf8(&packet).unwrap(), want);
+        }
+        assert_eq!(associate.client_addr(), Some(client.local_addr().unwrap()));
+    }
+
     #[tokio::test]
     async fn the_server_cannot_send_before_it_knows_the_client() {
         let (server, _client) = pair().await;

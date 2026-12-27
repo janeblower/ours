@@ -208,22 +208,50 @@ mod tests {
         let mut hello = vec![22, 3, 1, 0, body.len() as u8];
         hello.extend_from_slice(&body);
         for split in [1, 5, 6, 20] {
-            let hello = hello.clone();
-            let client = ours_api::task::spawn(async move {
-                let mut client = TcpStream::connect(address).await.unwrap();
-                client.set_nodelay(true).unwrap();
-                client.write_all(&hello[..split]).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                client.write_all(&hello[split..]).await.unwrap();
-                client
-            });
+            let mut client = TcpStream::connect(address).await.unwrap();
             let (tcp, _) = listener.accept().await.unwrap();
-            let peeked = peek_client_random(&tcp, Duration::from_secs(5))
-                .await
-                .unwrap();
+            client.write_all(&hello[..split]).await.unwrap();
+            tcp.readable().await.unwrap();
+            let mut peeking = Box::pin(peek_client_random(&tcp, Duration::from_secs(5)));
+            let first = tokio::time::timeout(Duration::from_millis(20), &mut peeking).await;
+            assert!(first.is_err(), "a random in {split} bytes: {first:?}");
+            client.write_all(&hello[split..]).await.unwrap();
+            let peeked = peeking.await.unwrap();
             assert_eq!(peeked, Some(random), "first segment of {split} bytes");
-            drop(client.await.unwrap());
         }
+    }
+
+    /// The hello may span records, and what is no hello has no random.
+    #[test]
+    fn a_random_is_found_across_records() {
+        let mut body = vec![1, 0, 0, 38, 3, 3];
+        body.extend_from_slice(&[0x5a; 32]);
+        body.extend_from_slice(&[0; 4]);
+        let record = |kind: u8, part: &[u8]| {
+            let length = (part.len() as u16).to_be_bytes();
+            [&[kind, 3, 1][..], &length, part].concat()
+        };
+        for cut in 1..body.len() {
+            let hello = [record(22, &body[..cut]), record(22, &body[cut..])].concat();
+            assert!(
+                matches!(parse_hello(&hello), Hello::Random(random) if random == [0x5a; 32]),
+                "cut at {cut}"
+            );
+            assert!(matches!(
+                parse_hello(&hello[..5 + cut.min(37)]),
+                Hello::NeedMore
+            ));
+        }
+        for other in [
+            record(23, &body),
+            record(22, &[2, 0, 0, 38]),
+            record(22, &[1, 0, 0, 33]),
+        ] {
+            assert!(matches!(parse_hello(&other), Hello::NotTls));
+        }
+        ours_testkit::hostile_inputs(&record(22, &body), |bytes| {
+            let _ = parse_hello(bytes);
+        });
     }
 
     #[test]
