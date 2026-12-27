@@ -611,6 +611,33 @@ mod tests {
         );
     }
 
+    /// A server's head is held up to 64 KiB, whether or not it ends.
+    #[tokio::test]
+    async fn a_response_head_without_end_is_not_gathered() {
+        let start = "HTTP/1.1 200 OK\r\nX: ";
+        for (filler, end, taken) in [
+            (60 * 1024, "\r\nContent-Length: 2\r\n\r\nok", true),
+            (70 * 1024, "\r\nContent-Length: 2\r\n\r\nok", false),
+            (1 << 20, "", false),
+        ] {
+            let (io, mut peer) = tokio::io::duplex(2 << 20);
+            let wire = format!("{start}{}{end}", "a".repeat(filler));
+            peer.write_all(wire.as_bytes()).await.unwrap();
+            drop(peer);
+            let mut stream = client(Stream::Boxed(Box::new(io)), false);
+            let mut got = Vec::new();
+            let read = stream.read_to_end(&mut got).await;
+            match taken {
+                true => assert_eq!((read.unwrap(), &got[..]), (2, &b"ok"[..])),
+                false => assert_eq!(
+                    read.unwrap_err().to_string(),
+                    "HTTP head exceeds 64 KiB",
+                    "{filler}"
+                ),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_waiting_body_keeps_no_buffers() {
         let (io, mut peer) = tokio::io::duplex(1 << 16);
