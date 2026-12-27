@@ -17,7 +17,7 @@ ours-bufpool.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 h2.workspace = true
 http.workspace = true
 

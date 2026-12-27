@@ -332,7 +332,7 @@ pub(crate) struct State {
     held_back: usize,
     /// The sum of the windows of the streams in use, and when the idle ones last left it.
     claimed: u64,
-    surveyed: Option<Instant>,
+    surveyed: Option<tokio::time::Instant>,
     queue: VecDeque<Out>,
     /// Header blocks and RST_STREAM of streams in `queue`.
     answers: usize,
@@ -737,7 +737,7 @@ impl State {
     /// Drops from the sum of windows in use the streams that hold no unread data and got none
     /// lately: an idle stream claims nothing, so many of them leave the busy ones full windows.
     fn survey(&mut self) {
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
         if self
             .surveyed
             .is_some_and(|at| now.duration_since(at) < SURVEY)
@@ -764,9 +764,6 @@ impl State {
     }
 
     fn credit_connection(&mut self, n: usize) {
-        if n == 0 {
-            return;
-        }
         self.recv_unacked += n as u32;
         // Half the window at a time while there is plenty, and sooner once what is left of it
         // is less than what waits to be given back: unread streams may hold most of it.
@@ -788,6 +785,9 @@ impl State {
     /// in flight, giving back the connection's window first as grpc-go does.
     fn on_data_received(&mut self, n: u32) {
         if self.bdp.is_none() {
+            // With less of the window left, what waits to be given back may be due now: when the
+            // rest of it goes to streams nobody reads, no later read would give it back.
+            self.credit_connection(0);
             return;
         }
         // grpc-go gives back the connection's window on receipt, so a stream nobody reads
@@ -796,6 +796,7 @@ impl State {
             self.credit_connection(n as usize);
         } else {
             self.held_back += n as usize;
+            self.credit_connection(0);
         }
         let Some(bdp) = &mut self.bdp else {
             return;
@@ -1126,7 +1127,8 @@ impl State {
     }
 
     /// Assigns free connection window to waiting streams in turn: an equal share each, or a
-    /// frame's worth if that is more, but no more than a stream waits to send.
+    /// frame's worth if that is more, but no more than a stream waits to send and its own window
+    /// takes. Modelled in formal/tla/H2Windows.tla.
     fn distribute(&mut self) {
         let mut free = self.send_window - self.assigned;
         while free > 0 {
@@ -1143,7 +1145,10 @@ impl State {
             if slot.reset.is_some() || slot.send_end {
                 continue;
             }
-            let share = share.min(slot.wanted.max(1) as i64);
+            // More than its own window takes would stay with the stream while the others wait.
+            let share = share
+                .min(slot.wanted.max(1) as i64)
+                .min((slot.send_window - slot.granted).max(0));
             slot.granted += share;
             self.assigned += share;
             free -= share;
