@@ -21,10 +21,10 @@ route:
         protocol: dns
       to: hijack-dns
     - match:
-        source_mac_address: 02:42:0a:c8:01:0a
+        source_hostname: blocked-client
       to: block
     - match:
-        source_hostname: blocked-client
+        source_mac_address: 02:42:0a:c8:01:0a
       to: block
   final:
     outbound: direct
