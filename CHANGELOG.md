@@ -19,6 +19,8 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 
 ## Unreleased
 
+## [0.3.1] - 2026-12-27
+
 ### Added
 
 - Dashboard: YAML is coloured wherever it is shown: the editor, an object of the graph, the changes of a
@@ -38,14 +40,9 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - A rule-set updated during a reload could send live packet flows back to the replaced outbound.
 - `anytls`: a stream that ended as it was being shut could go without its FIN, and the server kept it.
 - HTTP/2: a connection could stop for good once streams nobody reads had used up its window.
-- `shadowsocks` 2022: the client took a recorded response to another request; the inbound did not follow a
-  reload that added its first user or removed the last one.
-- `xhttp` over HTTP/3 on 32-bit systems: one frame from a client could stop the server.
-- YAML with very many keys in one mapping, a subscription's too, took seconds to read.
 - `mux`: an open given up kept its place in the session; an `smux` stream cut off with its connection, or a
-  `yamux` one reset, could look complete; a panic in an `h2mux` session ended the process.
+  `yamux` one reset, could look complete.
 - `vless`: a `packetaddr` request that sent no packet was waited for without a limit.
-- `mtproto`: a connection opened ahead of time could lengthen the life of a replayed hello.
 - `wireguard`: about one rewritten UDP datagram in 65,536 went out with a zero checksum, which IPv6 drops.
 - `ws`: early data too long for the path failed the connection.
 - `http` and `mixed`: `CONNECT` to a target without a port went to the `Host` header instead.
@@ -53,6 +50,15 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - `fakeip`: a range written with host bits set gave out addresses outside it.
 - Downloads: `..` in a relative redirect is resolved.
 - Relays could stop using large buffers for good after a burst of traffic between threads.
+
+### Security
+
+- `shadowsocks` 2022: the client took a recorded response to another request; the inbound did not follow a
+  reload that added its first user or removed the last one.
+- `xhttp` over HTTP/3 on 32-bit systems: one frame from a client could stop the server.
+- A panic while reading an `h2mux` session ended the process, not the session.
+- YAML with very many keys in one mapping, a subscription's too, took seconds to read.
+- `mtproto`: a connection opened ahead of time could lengthen the life of a replayed hello.
 
 ## [0.3.0] - 2026-12-25
 

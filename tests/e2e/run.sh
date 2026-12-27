@@ -73,10 +73,12 @@ expect() {
 	if got=$(on "$@" 2>&1) && [ "$got" = "$want" ]; then
 		echo "  ok   $name"
 	# sing's udpnat2 can drop the first packet of a new flow: NewPacket queues it after
-	# SetHandler has drained the queue. The references get one more try at a UDP check.
-	elif [ "$PROXY" != ours ] && case "$*" in *UDP4:*) true ;; *) false ;; esac &&
+	# SetHandler has drained the queue. sing-box's trojan inbound takes its key with one Read, and
+	# behind httpupgrade that may be the single byte net/http read ahead: "bad request size". The
+	# references get one more try at either check.
+	elif [ "$PROXY" != ours ] && case "$SCENARIO $*" in *UDP4:* | trojan-httpupgrade\ *) true ;; *) false ;; esac &&
 		got=$(on "$@" 2>&1) && [ "$got" = "$want" ]; then
-		echo "  ok   $name (second try: $PROXY lost the first packet)"
+		echo "  ok   $name (second try: a known fault of $PROXY)"
 	else
 		echo "  FAIL $name: want '$want', got '$got'"
 		failed=1

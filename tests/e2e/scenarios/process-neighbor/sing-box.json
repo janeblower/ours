@@ -14,8 +14,8 @@
     "rules": [
       { "action": "sniff" },
       { "protocol": "dns", "action": "hijack-dns" },
-      { "source_mac_address": "02:42:0a:c8:01:0a", "action": "reject" },
-      { "source_hostname": "blocked-client", "action": "reject" }
+      { "source_hostname": "blocked-client", "action": "reject" },
+      { "source_mac_address": "02:42:0a:c8:01:0a", "action": "reject" }
     ],
     "final": "direct"
   }
