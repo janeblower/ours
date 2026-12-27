@@ -459,7 +459,8 @@ async fn serve_protocol(mut conn: Conn, peer: Peer, shared: Arc<Shared>) -> io::
                 destination.clone(),
             );
             if packetaddr {
-                destination = conn.first_destination().await?;
+                destination =
+                    tokio::time::timeout(shared.udp_timeout, conn.first_destination()).await??;
             }
             info!(
                 "{}: [{label}] inbound packet connection to {destination}",

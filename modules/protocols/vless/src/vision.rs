@@ -531,9 +531,12 @@ mod tests {
 
     #[test]
     fn reshapes_long_writes() {
-        let data = vec![0u8; 20000];
+        let mut data: Vec<u8> = (0..20000u32).map(|i| (i % 251) as u8 | 0x80).collect();
+        data[5000..5003].copy_from_slice(&TLS_APPLICATION_DATA_START);
         let chunks = reshape(&data);
-        assert!(chunks.iter().all(|chunk| chunk.len() < CHUNK));
-        assert_eq!(chunks.iter().map(|chunk| chunk.len()).sum::<usize>(), 20000);
+        assert!(chunks.iter().all(|chunk| chunk.len() < CHUNK - 21));
+        assert_eq!(chunks[0].len(), 5000, "cut where a record starts");
+        assert_eq!(chunks[1].len(), CHUNK / 2, "cut in half chunks elsewhere");
+        assert_eq!(chunks.concat(), data);
     }
 }

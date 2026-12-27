@@ -367,6 +367,49 @@ pub async fn serve(
 mod tests {
     use super::*;
 
+    /// A connection carries a bounded number of sessions, each under an id of its own: what goes
+    /// past either ends it.
+    #[tokio::test]
+    async fn sessions_are_bounded_and_their_ids_unique() {
+        let open = |ids: std::ops::Range<u16>| -> Vec<u8> {
+            let address = [0, 53, 1, 1, 1, 1, 1];
+            ids.flat_map(|id| {
+                let [high, low] = id.to_be_bytes();
+                [&[0, 12, high, low, NEW, 0, UDP][..], &address].concat()
+            })
+            .collect()
+        };
+        let most = MAX_SESSIONS as u16;
+        for (frames, refused) in [
+            (open(0..most), false),
+            (open(0..most + 1), true),
+            ([open(0..2), open(1..2)].concat(), true),
+        ] {
+            let (mut client, server) = tokio::io::duplex(1 << 16);
+            let (recorder, _routed) = ours_testkit::Recorder::new();
+            client.write_all(&frames).await.unwrap();
+            client.shutdown().await.unwrap();
+            let served = serve(
+                Box::new(server),
+                Arc::new(recorder),
+                "in".into(),
+                None,
+                Access::default(),
+                "192.0.2.1:1".parse().unwrap(),
+                Duration::from_secs(60),
+            );
+            let ended = tokio::time::timeout(Duration::from_secs(5), served)
+                .await
+                .unwrap()
+                .unwrap_err();
+            let expected = match refused {
+                true => io::ErrorKind::InvalidData,
+                false => io::ErrorKind::UnexpectedEof,
+            };
+            assert_eq!(ended.kind(), expected, "{ended}");
+        }
+    }
+
     #[tokio::test]
     async fn the_end_of_a_session_waits_for_room_in_a_full_queue() {
         let (output, mut written) = mpsc::channel(1);
