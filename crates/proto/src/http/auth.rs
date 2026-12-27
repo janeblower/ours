@@ -17,8 +17,8 @@ struct Entry {
 
 /// The users an inbound accepts, by name.
 ///
-/// A later user with the same name takes it over, as sing's `auth.NewAuthenticator` builds its
-/// map in order and a repeated key overwrites.
+/// A later user with the same name takes it over. sing's `auth.Authenticator` accepts the
+/// password of either; the configuration refuses a repeated name, so the two do not differ.
 #[derive(Clone, Debug, Default)]
 pub struct Authenticator {
     users: Arc<[Entry]>,

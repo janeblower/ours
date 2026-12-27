@@ -372,15 +372,17 @@ fn is_private(ip: IpAddr) -> bool {
 fn is_global_unicast(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
-            !ip.is_unspecified() && !ip.is_broadcast() && !ip.is_loopback() && !ip.is_multicast()
+            !ip.is_unspecified()
+                && !ip.is_broadcast()
+                && !ip.is_loopback()
+                && !ip.is_multicast()
+                && !ip.is_link_local()
         }
         IpAddr::V6(ip) => {
-            let segments = ip.segments();
             !ip.is_unspecified()
                 && !ip.is_loopback()
                 && !ip.is_multicast()
-                && segments[0] & 0xffc0 != 0xfe80
-                && segments[0] & 0xffc0 != 0xfec0
+                && !ip.is_unicast_link_local()
         }
     }
 }
@@ -664,7 +666,30 @@ mod tests {
             socket("[::]:0")
         );
         // Anything else, loopback and a domain among it, the unspecified IPv6 address.
-        assert_eq!(associate_request(&socket("127.0.0.1:53")), socket("[::]:0"));
+        for other in [
+            "127.0.0.1:53",
+            "0.0.0.0:53",
+            "255.255.255.255:53",
+            "224.0.0.251:53",
+            "169.254.1.1:53",
+        ] {
+            assert_eq!(associate_request(&socket(other)), socket("[::]:0"));
+        }
+        // Both give `[::]` for an IPv6 address, so what is global is asked directly.
+        for (address, global) in [
+            ("2001:db8::7", true),
+            ("fec0::1", true),
+            ("::", false),
+            ("::1", false),
+            ("ff02::fb", false),
+            ("fe80::1", false),
+        ] {
+            assert_eq!(
+                is_global_unicast(address.parse().unwrap()),
+                global,
+                "{address}"
+            );
+        }
         assert_eq!(
             associate_request(&Destination::Domain(Arc::from("example.com"), 53)),
             socket("[::]:0")

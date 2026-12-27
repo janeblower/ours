@@ -654,7 +654,9 @@ where
 {
     let mut buffer = ours_bufpool::stream_pool().get();
     while length > 0 {
-        let want = buffer.capacity().min(length as usize);
+        let want = buffer
+            .capacity()
+            .min(usize::try_from(length).unwrap_or(usize::MAX));
         let read = reader.read(&mut buffer.spare_mut()[..want]).await?;
         if read == 0 {
             return Err(io::Error::new(
@@ -964,6 +966,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A length whose low 32 bits are zero, which is no length at all to a 32-bit `usize`.
+    #[tokio::test]
+    async fn a_body_of_4_gib_is_copied() {
+        let mut reader = BufReader::new(Cursor::new(b"start".to_vec()));
+        let mut out = Vec::new();
+        let ended = copy_body(&mut reader, &mut out, Framing::Length(1 << 32)).await;
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(out, b"start");
     }
 
     fn response(status: u16, headers: &[(&str, &str)]) -> ResponseHead {

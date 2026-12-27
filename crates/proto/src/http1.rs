@@ -834,6 +834,79 @@ mod tests {
         assert_eq!(path("*").unwrap(), "*");
     }
 
+    #[tokio::test]
+    async fn a_head_is_read_up_to_64_kib_with_what_follows_kept() {
+        for (length, taken) in [(64 * 1024, true), (64 * 1024 + 1, false), (1 << 20, false)] {
+            let start = "HTTP/1.1 101 Switching Protocols\r\nX: ";
+            let filler = "a".repeat(length - start.len() - 4);
+            let (mut peer, stream) = tokio::io::duplex(2 << 20);
+            peer.write_all(format!("{start}{filler}\r\n\r\nafter").as_bytes())
+                .await
+                .unwrap();
+            let read = read_head(Stream::Boxed(Box::new(stream))).await;
+            match read {
+                Ok((head, mut rest)) => {
+                    assert!(taken, "{length} bytes were taken");
+                    assert_eq!(head.status(), Some(101));
+                    let mut after = [0; 5];
+                    rest.read_exact(&mut after).await.unwrap();
+                    assert_eq!(&after, b"after");
+                }
+                Err(error) => {
+                    assert!(!taken, "{length} bytes: {error}");
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                }
+            }
+        }
+        // One that never ends is not waited for past the limit either.
+        let (mut peer, stream) = tokio::io::duplex(2 << 20);
+        peer.write_all(&vec![b'a'; 1 << 20]).await.unwrap();
+        drop(peer);
+        let read = read_head(Stream::Boxed(Box::new(stream))).await;
+        assert_eq!(
+            read.map(drop).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn request_heads_are_screened_as_gos_server_screens_them() {
+        for (head, taken) in [
+            ("GET http://[::1]/ HTTP/1.1", true),
+            ("GET http://[::1]x/ HTTP/1.1", false),
+            ("GET 1http://a/ HTTP/1.1", false),
+            ("GET h_p://a/ HTTP/1.1", false),
+            ("GET / HTTP/a.1", false),
+            ("GET / HTTP/1.a", false),
+            (
+                "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum",
+                true,
+            ),
+            (
+                "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum, Trailer",
+                false,
+            ),
+        ] {
+            let parsed = parse_head(format!("{head}\r\nHost: a\r\n\r\n").as_bytes()).unwrap();
+            assert_eq!(screen(&parsed).is_ok(), taken, "{head:?}");
+        }
+    }
+
+    #[test]
+    fn a_status_line_is_http_1_1_with_three_digits() {
+        for (line, status) in [
+            ("HTTP/1.1 101 Switching Protocols", Some(101)),
+            ("HTTP/1.1 404", Some(404)),
+            ("HTTP/1.0 101 Switching Protocols", None),
+            ("HTTP/1.1 1010 No", None),
+            ("HTTP/1.1 +10 No", None),
+            ("HTTP/1.1", None),
+        ] {
+            let head = parse_head(format!("{line}\r\n\r\n").as_bytes()).unwrap();
+            assert_eq!(head.status(), status, "{line:?}");
+        }
+    }
+
     #[test]
     fn configured_values_are_sent_as_written() {
         let config = [("X".to_string(), vec!["é".to_string()].into())].into();
@@ -941,10 +1014,14 @@ mod tests {
             let again =
                 tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut more))
                     .await;
+            let again = match again {
+                Ok(Ok(read)) => &more[..read],
+                _ => b"",
+            };
             assert_eq!(
-                matches!(again, Ok(Ok(n)) if n > 0),
-                open,
-                "{name}: open after the answer"
+                std::str::from_utf8(again).unwrap(),
+                if open { "HTTP/1.1 404 Not" } else { "" },
+                "{name}: the next request"
             );
             drop(client);
             let _ = serving.await;
