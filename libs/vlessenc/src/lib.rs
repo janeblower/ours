@@ -467,7 +467,8 @@ mod tests {
         );
     }
     /// A client holding the server's key seals what it likes: each part of its hello cut short or
-    /// garbled, and the hello as a whole, is refused or accepted, never a panic.
+    /// garbled, and the hello as a whole, is refused, never a panic; another X25519 key is as
+    /// good as the first.
     #[test]
     fn hostile_client_hellos_are_errors() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -509,9 +510,12 @@ mod tests {
         };
         let valid = hello([&length, &public, &padding_length, &padding]);
         accept(valid.clone()).unwrap();
-        hostile::hostile_inputs(&valid, |bytes| drop(accept(bytes.to_vec())));
-        hostile::hostile_inputs(&length, |length| {
-            drop(accept(hello([length, &public, &padding_length, &padding])))
+        hostile::hostile_inputs(&valid, |bytes| {
+            assert_eq!(accept(bytes.to_vec()).is_ok(), bytes.starts_with(&valid));
+        });
+        hostile::hostile_inputs(&length, |bytes| {
+            let accepted = accept(hello([bytes, &public, &padding_length, &padding])).is_ok();
+            assert_eq!(accepted, bytes == length);
         });
         // Each ML-KEM key garbled costs an encapsulation in a debug build: the table covers the
         // X25519 key and the lengths around it, and a coefficient past q stands for the rest.
@@ -540,13 +544,14 @@ mod tests {
         let mut noncanonical = public.clone();
         noncanonical[..2].copy_from_slice(&[0xff, 0xff]);
         assert!(accept(hello([&length, &noncanonical, &padding_length, &padding])).is_err());
-        hostile::hostile_inputs(&padding_length, |padding_length| {
-            drop(accept(hello([&length, &public, padding_length, &padding])))
+        hostile::hostile_inputs(&padding_length, |bytes| {
+            let accepted = accept(hello([&length, &public, bytes, &padding])).is_ok();
+            assert_eq!(accepted, bytes == padding_length);
         });
     }
 
     /// A server holding the client's key seals what it likes: its key share, ticket and padding,
-    /// each cut short or garbled, end the handshake or complete it, never a panic.
+    /// each cut short or garbled, end the handshake, never a panic; any ticket will do.
     #[test]
     fn hostile_server_hellos_are_errors() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -598,6 +603,7 @@ mod tests {
         // template. ML-KEM takes any ciphertext of its length, a garbled one to another key.
         let template = [0x5au8; 32];
         hostile::hostile_inputs(&template, |bytes| {
+            let garbled = std::cell::Cell::new(false);
             let share = |valid: Vec<u8>| {
                 let (ct, x) = valid.split_at(1088);
                 let mut share = ct.to_vec();
@@ -609,20 +615,24 @@ mod tests {
                         .map(|((&byte, &old), &valid)| if byte == old { valid } else { byte }),
                 );
                 share.extend(bytes.get(template.len()..).unwrap_or_default());
+                garbled.set(share != valid);
                 share
             };
-            drop(connect(&share, [&ticket, &padding_length, &padding]));
+            let refused = connect(&share, [&ticket, &padding_length, &padding]).is_err();
+            assert_eq!(refused, garbled.get());
         });
-        hostile::hostile_inputs(&ticket, |ticket| {
-            drop(connect(&|share| share, [ticket, &padding_length, &padding]))
+        hostile::hostile_inputs(&ticket, |bytes| {
+            let connected = connect(&|share| share, [bytes, &padding_length, &padding]).is_ok();
+            assert_eq!(connected, bytes.len() == ticket.len());
         });
-        hostile::hostile_inputs(&padding_length, |padding_length| {
-            drop(connect(&|share| share, [&ticket, padding_length, &padding]))
+        hostile::hostile_inputs(&padding_length, |bytes| {
+            let connected = connect(&|share| share, [&ticket, bytes, &padding]).is_ok();
+            assert_eq!(connected, bytes == padding_length);
         });
     }
 
-    /// Records cut short, garbled or followed by junk end the read with an error or are read,
-    /// with the headers masked as `random` masks them or not.
+    /// Records cut short, garbled or followed by junk end the read with an error or at the last
+    /// whole one, with the headers masked as `random` masks them or not.
     #[test]
     fn hostile_records_are_errors() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -662,12 +672,13 @@ mod tests {
                     conn.read_to_end(&mut data).await.map(|_| data)
                 })
             };
-            assert_eq!(
-                read(&wire).unwrap(),
-                [&b"hello"[..], &[7; 300]].concat(),
-                "masked={masked}"
-            );
-            hostile::hostile_inputs(&wire, |wire| drop(read(wire)));
+            let sent = [&b"hello"[..], &[7; 300]].concat();
+            assert_eq!(read(&wire).unwrap(), sent, "masked={masked}");
+            hostile::hostile_inputs(&wire, |bytes| {
+                if let Ok(data) = read(bytes) {
+                    assert!(wire.starts_with(bytes) && sent.starts_with(&data));
+                }
+            });
         }
     }
 
@@ -717,19 +728,29 @@ mod tests {
                 seen: HashSet::new(),
             },
         );
-        let iv = random::<16>();
-        let (nfs, relay) = encapsulate(&config::public(&secret)).unwrap();
-        let mut a = Aead::new(&iv, &nfs, true);
-        let mut hello = iv.to_vec();
-        hello.extend(relay);
-        hello.extend(seal(&mut a, &32u16.to_be_bytes()).unwrap());
-        hello.extend(seal(&mut a, &ticket).unwrap());
-        for replay in [false, true] {
+        let hello = || {
+            let iv = random::<16>();
+            let (nfs, relay) = encapsulate(&config::public(&secret)).unwrap();
+            let mut a = Aead::new(&iv, &nfs, true);
+            let mut hello = iv.to_vec();
+            hello.extend(relay);
+            hello.extend(seal(&mut a, &32u16.to_be_bytes()).unwrap());
+            hello.extend(seal(&mut a, &ticket).unwrap());
+            hello
+        };
+        let accept = async |hello: &[u8]| {
             let (mut writer, reader) = tokio::io::duplex(4096);
-            writer.write_all(&hello).await.unwrap();
-            let result = server.accept(reader).await;
-            assert_eq!(result.is_err(), replay);
-        }
+            writer.write_all(hello).await.unwrap();
+            server
+                .accept(reader)
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        let first = hello();
+        accept(&first).await.unwrap();
+        assert_eq!(accept(&first).await.unwrap_err(), "0-RTT replay/limit");
+        accept(&hello()).await.expect("the ticket is not used up");
         server
             .state
             .load()
@@ -739,9 +760,44 @@ mod tests {
             .get_mut(&ticket)
             .unwrap()
             .expires = Instant::now() - Duration::from_secs(1);
-        let (mut writer, reader) = tokio::io::duplex(4096);
-        writer.write_all(&hello).await.unwrap();
-        assert!(server.accept(reader).await.is_err());
+        assert_eq!(accept(&hello()).await.unwrap_err(), "expired ticket");
+    }
+
+    /// The same configuration keeps the tickets given out; another key drops them with the one
+    /// they were made under, and what is no configuration changes nothing.
+    #[tokio::test]
+    async fn a_reload_changes_the_key_and_keeps_tickets_only_without_one() {
+        let secrets = [random::<32>(), random::<32>()];
+        let text = |secret: &[u8; 32]| {
+            format!(
+                "mlkem768x25519plus.native.60s.100-35-35.{}",
+                B64.encode(secret)
+            )
+        };
+        let server = Server::new(&text(&secrets[0])).unwrap().unwrap();
+        let shake = async |secret: &[u8; 32]| {
+            let client = Client::new(&format!(
+                "mlkem768x25519plus.native.1rtt.100-35-35.{}",
+                B64.encode(config::public(secret))
+            ))
+            .unwrap()
+            .unwrap();
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let (_, accepted) = tokio::join!(client.connect(near), server.accept(far));
+            accepted.is_ok()
+        };
+        let tickets = || lock(&server.state.load().sessions).len();
+        assert!(shake(&secrets[0]).await);
+        server.reload(&text(&secrets[0])).unwrap();
+        assert_eq!(tickets(), 1);
+        for refused in ["none", "mlkem768x25519plus.native.60s.short"] {
+            assert!(server.reload(refused).is_err(), "{refused}");
+        }
+        assert_eq!(tickets(), 1);
+        server.reload(&text(&secrets[1])).unwrap();
+        assert_eq!(tickets(), 0);
+        assert!(!shake(&secrets[0]).await, "the key before the reload");
+        assert!(shake(&secrets[1]).await);
     }
     /// Once all tickets together remember as many resumptions as they may, a fresh ticket is
     /// not resumed either.

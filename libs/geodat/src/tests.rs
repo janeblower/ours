@@ -160,6 +160,63 @@ fn the_reader_takes_only_wanted_entries() {
     assert!(error.contains("truncated"), "{error}");
 }
 
+/// A field `number` of `bytes`.
+fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![(number << 3) | 2];
+    let mut length = bytes.len();
+    while length >= 0x80 {
+        out.push(length as u8 | 0x80);
+        length >>= 7;
+    }
+    out.push(length as u8);
+    out.extend(bytes);
+    out
+}
+
+/// Entries longer than the head the reader looks at, as nearly all of a real file's are: passed
+/// over or taken whole, the next one is found where they end.
+#[test]
+fn the_reader_takes_and_skips_long_entries_whole() {
+    let entry = |code: &[u8], fill: u8| {
+        [
+            field(1, code),
+            field(2, &field(2, &vec![fill; 3 * HEAD as usize])),
+        ]
+        .concat()
+    };
+    let (first, second) = (entry(b"xx", b'a'), entry(b"yy", b'b'));
+    let file = [field(1, &first), field(1, &second)].concat();
+    assert_eq!(
+        read_codes(&file, "xx").unwrap(),
+        [("xx".to_string(), first)]
+    );
+    assert_eq!(
+        read_codes(&file, "yy").unwrap(),
+        [("yy".to_string(), second)]
+    );
+}
+
+#[test]
+fn records_no_rule_can_hold_are_refused() {
+    let cidr = |ip: &[u8], prefix: &[u8]| [&field(1, ip), &[0x10][..], prefix].concat();
+    let domain = |kind: u8| [vec![0x08, kind], field(2, b"a.example")].concat();
+    let decoded = |item: &[u8]| {
+        let entry = [field(1, b"xx"), field(2, item)].concat();
+        find(&field(1, &entry), &Selector::parse("xx").unwrap())
+    };
+    assert!(decoded(&cidr(&[10, 0, 0, 0], &[32])).is_ok());
+    assert!(decoded(&domain(3)).is_ok());
+    for (item, refusal) in [
+        (cidr(&[10, 0, 0, 0], &[33]), "longer than the address"),
+        (cidr(&[0; 16], &[0x81, 1]), "longer than the address"),
+        (cidr(&[10, 0, 0], &[8]), "an address of 3 bytes"),
+        (domain(4), "unknown domain type 4"),
+    ] {
+        let error = decoded(&item).unwrap_err();
+        assert!(error.contains(refusal), "{error}");
+    }
+}
+
 #[test]
 fn the_reader_finds_a_code_after_other_fields() {
     // A domain longer than the head the reader looks at first, then the code.

@@ -277,11 +277,28 @@ impl Drop for Journal {
 mod tests {
     use super::*;
 
-    fn directory(name: &str) -> PathBuf {
+    /// A directory of its own under the system's, gone with the test.
+    struct Directory(PathBuf);
+
+    impl std::ops::Deref for Directory {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn directory(name: &str) -> Directory {
         let path = std::env::temp_dir().join(format!("ours-journal-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
-        path
+        Directory(path)
     }
 
     fn records(values: &[&str]) -> Vec<Vec<u8>> {
@@ -337,7 +354,6 @@ mod tests {
         assert_eq!(read(&path, 1), records(&["first", "second"]));
         let expected_len = journal.state.lock().unwrap().size;
         assert_eq!(fs::metadata(&path).unwrap().len(), expected_len);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -373,6 +389,19 @@ mod tests {
         assert_eq!(read(&path, 1), records(&["state", "after"]));
     }
 
+    /// What was appended while the snapshot was taken is not in it.
+    #[test]
+    fn a_rewrite_keeps_the_records_still_pending() {
+        let directory = directory("journal-pending");
+        let path = directory.join("log");
+        let journal = Journal::create(path.clone(), 1, &records(&["old"]), false).unwrap();
+        journal.append(b"pending");
+        journal.rewrite(&records(&["state"]));
+        journal.append(b"after");
+        journal.flush();
+        assert_eq!(read(&path, 1), records(&["state", "pending", "after"]));
+    }
+
     #[test]
     fn growth_keeps_the_file_once_the_owner_is_gone() {
         let directory = directory("journal-gone");
@@ -403,7 +432,7 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o640, "mode after replace: {mode:o}");
         assert_eq!(
-            fs::read_dir(&directory).unwrap().count(),
+            fs::read_dir(&*directory).unwrap().count(),
             1,
             "a temporary file is left"
         );
@@ -415,6 +444,5 @@ mod tests {
         assert_eq!(fs::read(&copy).unwrap(), b"two");
         let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o600, "mode of the copy: {mode:o}");
-        let _ = fs::remove_dir_all(&directory);
     }
 }

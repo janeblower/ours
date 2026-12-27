@@ -1,13 +1,12 @@
 //! The conditions and strategies that need the host: the process behind a connection, its
 //! neighbour, the default interface's kind and the interface a strategy binds.
 
-use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use ours_api::NetworkOptions;
 use ours_api::host::{Host, HostOptions};
 use ours_api::options::{InterfaceType, NetworkStrategy};
-use ours_api::{BoxFuture, Metadata, NetworkOptions, Outbound, PacketConn, Stream};
 use ours_net_info::{Link, Snapshot};
 use ours_runtime::host::SystemHost;
 
@@ -31,26 +30,6 @@ fn with_host(snapshot: Snapshot, options: HostOptions) -> Arc<SystemHost> {
         Some(ours_net_info::Network::from_snapshot(snapshot)),
         options,
     ))
-}
-
-struct Named;
-
-impl Outbound for Named {
-    fn kind(&self) -> &'static str {
-        "test"
-    }
-    fn tag(&self) -> &str {
-        "out"
-    }
-    fn connect_stream<'a>(&'a self, _metadata: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
-        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
-    }
-    fn connect_packet<'a>(
-        &'a self,
-        _metadata: &'a Metadata,
-    ) -> BoxFuture<'a, io::Result<Box<dyn PacketConn>>> {
-        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
-    }
 }
 
 #[test]
@@ -174,5 +153,4 @@ fn an_outbound_that_a_host_cannot_back_says_so() {
         },
     );
     assert!(host.select(&NetworkOptions::default()).is_err());
-    assert_eq!(Named.tag(), "out");
 }

@@ -82,3 +82,37 @@ pub fn set_vnet_hdr_size(fd: BorrowedFd<'_>, size: c_int) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+
+    #[test]
+    fn a_request_has_the_room_and_the_layout_of_an_ifreq() {
+        assert!(size_of::<IfReq>() >= size_of::<libc::ifreq>());
+        assert_eq!(std::mem::offset_of!(IfReq, flags), libc::IFNAMSIZ);
+        assert_eq!(
+            [IFF_TUN, IFF_NO_PI, IFF_MULTI_QUEUE, IFF_VNET_HDR],
+            [
+                libc::IFF_TUN as c_short,
+                libc::IFF_NO_PI as c_short,
+                libc::IFF_MULTI_QUEUE as c_short,
+                libc::IFF_VNET_HDR as c_short
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_room_for_its_nul_is_refused() {
+        let error = open(&"x".repeat(libc::IFNAMSIZ), IFF_TUN).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_descriptor_that_is_no_device_is_an_error() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert!(set_offload(file.as_fd(), TUN_F_CSUM).is_err());
+        assert!(set_vnet_hdr_size(file.as_fd(), 10).is_err());
+    }
+}

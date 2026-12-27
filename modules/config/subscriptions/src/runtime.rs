@@ -1045,6 +1045,51 @@ mod tests {
         );
     }
 
+    /// A panel that answers 200 with a login page or with nothing must not take the servers away.
+    #[cfg(feature = "links")]
+    #[test]
+    fn content_that_is_no_subscription_keeps_the_servers() {
+        let path = std::env::temp_dir().join(format!("ours-kept-servers-{}", std::process::id()));
+        std::fs::write(&path, "trojan://a@one.example:443#one\n").unwrap();
+        let subscription = Subscription {
+            name: "sub".to_string(),
+            source: Source::File(path.to_string_lossy().into_owned()),
+            update: Duration::from_secs(3600),
+            via: None,
+            headers: Vec::new(),
+            hwid: Hwid::None,
+        };
+        let manager = Manager::default();
+        assert!(manager.prime(&sections(&subscription)));
+        std::fs::remove_file(&path).unwrap();
+        for content in [
+            &b"<!DOCTYPE html><title>Sign in</title>"[..],
+            b"",
+            b"[]",
+            b"vmess://e30=\n",
+            b"\xff\xfe\x00",
+        ] {
+            let taken = take_in(
+                &manager.store,
+                &subscription,
+                content,
+                SystemTime::UNIX_EPOCH,
+                Tags::default(),
+                None,
+            );
+            let case = String::from_utf8_lossy(content);
+            let error = taken.expect_err(&case);
+            // The next reload, whatever starts it, loads with the servers there were.
+            let trial = manager.trial();
+            let servers = trial.reads().0.servers(&subscription).unwrap();
+            trial.settle(Ok(()));
+            assert_eq!(servers.len(), 1, "{case}");
+            let mut store = manager.store.lock();
+            let status = &find(&mut store, &subscription).unwrap().status;
+            assert_eq!(status.error, Some(error), "{case}");
+        }
+    }
+
     #[cfg(all(feature = "cache", feature = "links"))]
     #[test]
     fn servers_wait_for_a_configuration_that_loads_with_them() {

@@ -1070,7 +1070,7 @@ mod tests {
     }
 
     /// A server that hangs up on the request is told apart from a client that is done.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_side_that_closes_first_is_reported() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);
@@ -1135,10 +1135,10 @@ mod tests {
         server_write.shutdown().await.unwrap();
         assert_eq!(client.read(&mut request).await.unwrap(), 0);
         client.write_all(b"request").await.unwrap();
+        server_read.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request, b"request");
         client.shutdown().await.unwrap();
-        let mut uploaded = Vec::new();
-        server_read.read_to_end(&mut uploaded).await.unwrap();
-        assert_eq!(uploaded, b"request");
+        assert_eq!(server_read.read(&mut request).await.unwrap(), 0);
         drop((server_read, server_write));
         let ended = relay.await.unwrap();
         assert!(ended.error.is_none(), "{ended:?}");
@@ -1149,7 +1149,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_half_closed_connection_closes_once_the_other_way_idles() {
         let (mut client, inbound) = duplex(64);
         let (outbound, mut server) = duplex(64);

@@ -188,7 +188,7 @@ mod tests {
     use super::*;
     use ours_api::lock;
     use std::sync::Mutex;
-    use std::time::Instant;
+    use tokio::time::Instant;
 
     const DELAY: Duration = Duration::from_millis(50);
 
@@ -215,31 +215,31 @@ mod tests {
         (result, started.into_inner().unwrap(), begin.elapsed())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_attempt_is_overtaken_by_the_next() {
         let (result, started, took) = run(&[None, Some((10, true))]).await;
         assert_eq!(result.unwrap(), 1);
         assert_eq!(started, [0, 1]);
-        assert!(took < Duration::from_secs(1), "took {took:?}");
+        assert_eq!(took, DELAY + Duration::from_millis(10));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_quick_success_starts_no_other_attempt() {
         let (result, started, _) = run(&[Some((5, true)), Some((0, true))]).await;
         assert_eq!(result.unwrap(), 0);
         assert_eq!(started, [0]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failure_moves_on_without_waiting_for_the_delay() {
         let (result, started, took) =
             run(&[Some((0, false)), Some((0, false)), Some((0, true))]).await;
         assert_eq!(result.unwrap(), 2);
         assert_eq!(started, [0, 1, 2]);
-        assert!(took < DELAY, "took {took:?}");
+        assert_eq!(took, Duration::ZERO);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn every_attempt_failing_gives_the_last_error() {
         let (result, started, _) =
             run(&[Some((0, false)), Some((80, false)), Some((0, false))]).await;
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(started, [0, 1, 2]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_attempt_still_wins_when_the_others_fail() {
         let (result, started, _) =
             run(&[Some((120, true)), Some((0, false)), Some((0, false))]).await;

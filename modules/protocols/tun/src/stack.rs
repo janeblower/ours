@@ -427,6 +427,65 @@ mod tests {
         )
     }
 
+    /// A datagram to a destination of the network's is routed from its sender, and an answer goes
+    /// back to the device as from where it was sent; what is for the link alone goes nowhere.
+    #[tokio::test]
+    async fn datagrams_are_routed_and_answered() {
+        let mut stack = stack();
+        stack.families[0].as_mut().unwrap().broadcast = Some("172.19.0.3".parse().unwrap());
+        stack.dns = vec!["1.1.1.1".parse().unwrap()];
+        let (device, kernel) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        device.set_nonblocking(true).unwrap();
+        kernel
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let queue = Queue::new(device.into()).unwrap();
+        let (recorder, mut routed) = ours_testkit::Recorder::new();
+        let dispatcher: Arc<dyn Dispatch> = Arc::new(recorder);
+        let source: SocketAddr = "10.0.0.2:5000".parse().unwrap();
+        let datagram = |to: &str, payload: &[u8]| {
+            let to = SocketAddr::new(to.parse().unwrap(), 53);
+            let mut packet = packet::udp_headers(source, to, payload).unwrap();
+            packet.extend_from_slice(payload);
+            packet
+        };
+        for link in ["127.0.0.1", "224.0.0.1", "255.255.255.255", "172.19.0.3"] {
+            assert!(!stack.process(&mut datagram(link, b"link"), &queue, &dispatcher));
+        }
+        let mut piece = datagram("1.1.1.1", b"piece");
+        piece[6] = 0x20;
+        assert!(!stack.process(&mut piece, &queue, &dispatcher));
+        assert!(!stack.process(&mut datagram("1.1.1.1", b"query"), &queue, &dispatcher));
+
+        let Ok(ours_testkit::Routed::Packet(mut conn, metadata, idle)) = routed.try_recv() else {
+            panic!("the datagram was not routed");
+        };
+        let target = Destination::Socket("1.1.1.1:53".parse().unwrap());
+        assert_eq!((metadata.source, &metadata.destination), (source, &target));
+        assert_eq!((metadata.hijack_dns, idle), (true, stack.udp_timeout));
+        let (query, to) = std::future::poll_fn(|cx| conn.poll_recv(cx)).await.unwrap();
+        assert_eq!((&query[..], &to), (&b"query"[..], &target));
+        assert!(routed.try_recv().is_err(), "a second flow was routed");
+
+        let mut answer = ours_bufpool::packet_buf(6);
+        answer.extend_from_slice(b"answer").unwrap();
+        conn.send(answer, &target).unwrap();
+        std::future::poll_fn(|cx| conn.poll_flush(cx))
+            .await
+            .unwrap();
+        let mut packet = [0; 128];
+        let len = kernel.recv(&mut packet).unwrap();
+        let packet = &packet[..len];
+        assert!(packet::tests::valid(packet));
+        assert_eq!(packet::source(packet, false).to_string(), "1.1.1.1");
+        assert_eq!(packet::destination(packet, false), source.ip());
+        assert_eq!(
+            (packet::port(packet, 20), packet::port(packet, 22)),
+            (53, 5000)
+        );
+        assert_eq!(&packet[28..], b"answer");
+    }
+
     #[test]
     fn refused_connections_give_their_ports_back_soon() {
         let stack = stack();

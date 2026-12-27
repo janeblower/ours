@@ -111,7 +111,7 @@ impl Pair {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tcp_gets_through_on_one_connection() {
+async fn tcp_gets_through() {
     let target = echo_server().await;
     let pair = pair("password", "").await;
     for size in [5, 3_000_000, 70_000, 1] {
@@ -124,7 +124,24 @@ async fn tcp_gets_through_on_one_connection() {
         round_trip(&mut first, 200_000),
         round_trip(&mut second, 200_000)
     );
+    assert!(
+        speaks_quic(pair.port, Duration::from_secs(5)).await,
+        "the probe the tests of the masks rely on finds nothing"
+    );
     pair.server.close(&pair.runtime).await;
+}
+
+/// Whether the server on `port` answers a QUIC packet of a version nobody has within `wait`.
+async fn speaks_quic(port: u16, wait: Duration) -> bool {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut packet = vec![0u8; 1200];
+    packet[0] = 0xc0;
+    packet[1..5].fill(0x1a);
+    packet[5] = 8;
+    packet[14] = 8;
+    socket.send_to(&packet, ("127.0.0.1", port)).await.unwrap();
+    let answer = tokio::time::timeout(wait, socket.recv(&mut packet)).await;
+    answer.is_ok()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -139,6 +156,7 @@ async fn salamander_hides_the_connection_and_still_carries_it() {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, size).await;
     }
+    assert!(!speaks_quic(pair.port, Duration::from_millis(300)).await);
     pair.server.close(&pair.runtime).await;
 }
 
@@ -150,6 +168,7 @@ async fn gecko_cuts_the_handshake_and_still_carries_the_connection() {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, size).await;
     }
+    assert!(!speaks_quic(pair.port, Duration::from_millis(300)).await);
     pair.server.close(&pair.runtime).await;
 }
 
@@ -630,7 +649,7 @@ async fn probe(port: u16, method: &str) -> (Vec<u8>, ours_quinn_ext::h3::Fields,
     let _control = ours_quinn_ext::h3::open_control(&connection).await.unwrap();
     let mut control = connection.accept_uni().await.unwrap();
     let mut settings = vec![0u8; 64];
-    let read = tokio::time::timeout(Duration::from_millis(500), control.read(&mut settings))
+    let read = tokio::time::timeout(Duration::from_secs(5), control.read(&mut settings))
         .await
         .unwrap()
         .unwrap()

@@ -417,6 +417,7 @@ class Dashboard(Fixture):
         self.assertEqual(self.call('reload', {'revision': '0'})[0], 409)
 
     def test_09_event_history_and_exportable_unexposed_values(self):
+        self.assertEqual(self.post('apply', source=self.state()['source'])[0], 200)
         state = self.state(); self.assertLessEqual(len(state['events']), 256)
         self.assertTrue(any('dashboard' in e['message'] for e in state['events']))
         self.assertFalse([e for e in state['events'] if 'message=' in e['message']])

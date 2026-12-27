@@ -1132,7 +1132,11 @@ fn reality_starts_from_a_working_pair() {
             "SNfL-4rkF6mCzsOtOyo5-4k9mPbc1ASydCIK69G5vXU",
             &text(&keys, "private_key"),
         )
-        .replace("0123456789abcdef", &text(&keys, "short_id"))
+        // Quoted: one of digits alone would read as a number.
+        .replace(
+            "0123456789abcdef",
+            &format!("'{}'", text(&keys, "short_id")),
+        )
         .replacen(UUID, &text(&keys, "uuid"), 1);
     let reply = export(
         &config(&source),

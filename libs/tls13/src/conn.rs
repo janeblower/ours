@@ -2240,8 +2240,8 @@ mod tests {
             "{} large buffers held at once",
             held.len()
         );
-        let mut idle = held.pop().unwrap();
-        idle.release_if_empty();
+        // All of them: the streams of other tests in the process would take a single one first.
+        held.iter_mut().for_each(Incoming::release_if_empty);
         let mut next = Incoming::default();
         next.spare_for_data();
         assert!(next.large, "a released large buffer is not taken again");

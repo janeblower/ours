@@ -373,3 +373,50 @@ fn malformed_files_fail() {
         "read rule[0]: unknown rule item type: 66, last type: 0"
     );
 }
+
+/// Logical rules one inside another, the innermost a default one with no items.
+#[test]
+fn logical_rules_nest_as_deep_as_sing_box_lets_them() {
+    let nested = |depth: usize| {
+        let body = [
+            uvarint(1),
+            [0x01, 0x00, 0x01].repeat(depth),
+            vec![0x00, 0xff, 0x00],
+            vec![0x00; depth],
+        ]
+        .concat();
+        ours_srs::read(&craft(&body)[..])
+    };
+    assert_eq!(nested(100).unwrap().rules.len(), 1);
+    let error = nested(101).err().unwrap();
+    assert!(error.ends_with("logical rule nested too deep"), "{error}");
+}
+
+/// A range that ends before it starts, or in the other family, is no range: taken as one it
+/// would match nothing, and the rule quietly with it.
+#[test]
+fn impossible_address_ranges_are_refused() {
+    let set = |from: &[u8], to: &[u8]| {
+        let body = [
+            uvarint(1),
+            vec![0x00, 6, 0x01],
+            1u64.to_be_bytes().to_vec(),
+            uvarint(from.len() as u64),
+            from.to_vec(),
+            uvarint(to.len() as u64),
+            to.to_vec(),
+            vec![0xff, 0x00],
+        ]
+        .concat();
+        ours_srs::read(&craft(&body)[..])
+    };
+    assert!(set(&[10, 0, 0, 1], &[10, 0, 0, 2]).is_ok());
+    for (from, to) in [
+        (&[10, 0, 0, 2][..], &[10, 0, 0, 1][..]),
+        (&[10, 0, 0, 1], &[0xff; 16]),
+        (&[0; 16], &[10, 0, 0, 1]),
+    ] {
+        let error = set(from, to).err().unwrap();
+        assert!(error.contains("invalid address range"), "{error}");
+    }
+}

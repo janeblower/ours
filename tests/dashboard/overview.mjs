@@ -21,7 +21,9 @@ await check('a probe is told of', says('#toast', 'Группа probed прове
 await check('and its delays are shown', '(t=>t.length===2&&t.every(x=>/\\d мс/.test(x))||t)([...document.querySelectorAll("[data-group-row=probed] .lat a")].map(a=>a.textContent))');
 
 await evaluate('tab("connections")');
-await click('#connection-rows tr:not(.closed)');
+// Not just the first open one: another connection may end before its button is there.
+const live = await evaluate('state.connections.find(c=>c.inbound==="local"&&!c.closed).id');
+await click(`[data-detail="${live}"]`);
 await click('[data-close]');
 await check('a connection is closed', says('#toast', 'Соединение закрыто'));
 await check('and is history', 'state.connections.filter(c=>c.inbound==="local").every(c=>c.closed&&c.reason==="dashboard")||state.connections');

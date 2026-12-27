@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_connection_that_was_not_redirected_has_no_original_destination() {
+    fn a_connection_that_was_not_redirected_names_no_other_destination() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -728,6 +728,35 @@ mod tests {
             .map(|length| buf[..length].to_vec())
     }
 
+    /// Computed apart from this code, with Python's `hashlib`: BLAKE2b-256 for Salamander and
+    /// SHA-256 for XPlus of `secret` and the salt 1, 2, 3…
+    #[test]
+    fn datagrams_open_with_the_keys_of_the_protocols() {
+        let unhex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let packet = unhex(
+            "40070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11",
+        );
+        let salamander = unhex(
+            "010203040506070842055dd39be77850b388d87d9b79b1f4b68f8c7cc2b144819e77592c0af9cedde2e5bd337bc75870",
+        );
+        assert_eq!(
+            opened(&Salamander::new("secret"), &salamander).as_ref(),
+            Some(&packet)
+        );
+        let xplus = unhex(
+            "0102030405060708090a0b0c0d0e0f1018c91e7aaa321225e00c59c09f4cd319ae3e9a6dc8f2ff0ab99f8eb8f23b2b14b829fe9a4a123205",
+        );
+        assert_eq!(
+            opened(&XPlus::new("secret"), &xplus).as_ref(),
+            Some(&packet)
+        );
+    }
+
     #[test]
     fn salamander_xors_each_byte_with_the_key_at_its_offset() {
         let obfs = Salamander::new("secret");
@@ -850,5 +879,34 @@ mod tests {
             assert!(opened(&gecko, &datagrams[0]).is_none());
         }
         assert_eq!(lock(&gecko.pending).messages.len(), GECKO_MAX_PER_SOURCE);
+    }
+
+    /// Lost chunks leave messages that never finish: until they expire their source gets no
+    /// other through, and then it does.
+    #[test]
+    fn gecko_forgets_unfinished_messages_once_they_expire() {
+        let gecko = Gecko::new("secret", 0, 0).unwrap();
+        let packet = vec![0xc0; 1200];
+        for _ in 0..GECKO_MAX_PER_SOURCE {
+            opened(&gecko, &sealed(&gecko, &packet)[0]);
+        }
+        let whole = || {
+            let datagrams = sealed(&gecko, &packet);
+            datagrams
+                .iter()
+                .find_map(|datagram| opened(&gecko, datagram))
+        };
+        assert_eq!(whole(), None, "the source has as many as it may");
+        {
+            let mut pending = lock(&gecko.pending);
+            let past = Instant::now() - GECKO_TTL;
+            pending.swept = past;
+            for message in pending.messages.values_mut() {
+                message.deadline = past;
+            }
+        }
+        assert_eq!(whole().as_ref(), Some(&packet));
+        let pending = lock(&gecko.pending);
+        assert!(pending.messages.is_empty() && pending.per_source.is_empty());
     }
 }

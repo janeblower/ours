@@ -26,6 +26,7 @@ tokio.workspace = true
 tracing = { workspace = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
+ours-testkit.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [features]

@@ -756,6 +756,7 @@ impl RealAnswers for Answers {
 #[cfg(all(test, feature = "rule-conditions"))]
 mod tests {
     use super::*;
+    use ours_api::Destination;
     use std::collections::HashMap;
 
     const OUTBOUNDS: &str = r#""outbounds": [{"type": "direct", "tag": "direct"}, {"type": "socks", "tag": "proxy", "server": "192.0.2.1", "server_port": 1080}]"#;
@@ -1030,5 +1031,224 @@ mod tests {
             answers(&text).domain("direct.example", None),
             RealAnswer::Real
         );
+    }
+
+    /// Only a plain `direct` and a plain `bypass` go to the kernel: whatever else an action asks
+    /// for, the kernel would not do.
+    #[test]
+    fn what_each_action_captures() {
+        for (action, captured_too) in [
+            (r#""outbound": "direct""#, false),
+            (r#""outbound": "direct", "override_port": 80"#, true),
+            (r#""outbound": "direct", "udp": {"connect": true}"#, true),
+            (r#""outbound": "proxy""#, true),
+            (r#""action": "bypass""#, false),
+            (r#""action": "bypass", "override_port": 80"#, true),
+            (r#""action": "sniff""#, false),
+            (r#""action": "reject""#, true),
+            (r#""action": "reject", "method": "drop""#, true),
+            (r#""action": "hijack-dns""#, true),
+            (r#""action": "resolve""#, true),
+            (r#""action": "route-options", "override_port": 80"#, true),
+        ] {
+            let text = with_fake(
+                &format!(r#"{{"ip_cidr": "203.0.113.0/24", {action}}}"#),
+                "direct",
+            );
+            let ranges = captured(&text, Mode::Rules);
+            let taken = ranges.iter().any(|range| range.contains("203.0.113.0"));
+            assert_eq!(taken, captured_too, "{action}: {ranges:?}");
+        }
+        // Sniffing only looks: the rule after it decides.
+        let text = with_fake(
+            r#"{"action": "sniff"}, {"ip_cidr": "203.0.113.0/24", "outbound": "proxy"}"#,
+            "direct",
+        );
+        assert_eq!(captured(&text, Mode::Rules).len(), 4);
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+            of[self.below(of.len())]
+        }
+    }
+
+    const NETS: &[&str] = &[
+        "10.0.0.0/8",
+        "10.1.2.0/24",
+        "203.0.113.7",
+        "0.0.0.0/1",
+        "2001:db8::/32",
+        "::/0",
+    ];
+
+    /// Conditions a cell decides, and with `domains` some that it does not.
+    fn condition(rng: &mut Rng, domains: bool, depth: usize) -> String {
+        if depth < 2 && rng.below(5) == 0 {
+            let rules: Vec<String> = (0..1 + rng.below(3))
+                .map(|_| condition(rng, domains, depth + 1))
+                .collect();
+            return format!(
+                r#""type": "logical", "mode": "{}", "invert": {}, "rules": [{{{}}}]"#,
+                rng.pick(&["and", "or"]),
+                rng.below(3) == 0,
+                rules.join("}, {")
+            );
+        }
+        let mut fields = vec![format!(r#""invert": {}"#, rng.below(3) == 0)];
+        while fields.len() < 2 {
+            for kind in 0..if domains { 9 } else { 8 } {
+                if rng.below(5) != 0 {
+                    continue;
+                }
+                fields.push(match kind {
+                    0 => format!(r#""ip_cidr": "{}""#, rng.pick(NETS)),
+                    1 => format!(r#""source_ip_cidr": "{}""#, rng.pick(NETS)),
+                    2 => format!(r#""port": {}"#, rng.pick(&["53", "443", "65535"])),
+                    3 => format!(r#""port_range": "{}""#, rng.pick(&["50:60", "443:", ":80"])),
+                    4 => format!(r#""network": "{}""#, rng.pick(&["tcp", "udp"])),
+                    5 => r#""ip_is_private": true"#.to_string(),
+                    6 => format!(r#""inbound": "{}""#, rng.pick(&["tproxy", "dns"])),
+                    7 if depth == 0 => {
+                        format!(
+                            r#""rule_set": "{}", "rule_set_ip_cidr_match_source": {}"#,
+                            rng.pick(&["one", "several"]),
+                            rng.below(2) == 0
+                        )
+                    }
+                    7 => continue,
+                    _ => format!(
+                        r#""domain_suffix": "{}""#,
+                        rng.pick(&["example.com", "example.org"])
+                    ),
+                });
+            }
+        }
+        fields.join(", ")
+    }
+
+    fn metadata(rng: &mut Rng, domain: Option<&str>) -> ours_api::Metadata {
+        const V4: &[&str] = &[
+            "9.255.255.255",
+            "10.0.0.0",
+            "10.1.1.255",
+            "10.1.2.0",
+            "10.1.2.255",
+            "10.1.3.0",
+            "11.0.0.0",
+            "127.255.255.255",
+            "128.0.0.0",
+            "198.18.0.1",
+            "203.0.113.6",
+            "203.0.113.7",
+            "203.0.113.8",
+        ];
+        const V6: &[&str] = &[
+            "::2",
+            "2001:db7:ffff::1",
+            "2001:db8::",
+            "2001:db9::",
+            "fd00::1",
+        ];
+        const PORTS: &[&str] = &[
+            "0", "49", "50", "53", "54", "60", "61", "80", "81", "442", "443", "444", "65534",
+            "65535",
+        ];
+        let addresses = if rng.below(3) == 0 { V6 } else { V4 };
+        let mut socket = || {
+            std::net::SocketAddr::new(
+                rng.pick(addresses).parse().unwrap(),
+                rng.pick(PORTS).parse().unwrap(),
+            )
+        };
+        let (source, destination) = (socket(), socket());
+        let network = [ours_api::Network::Tcp, ours_api::Network::Udp][rng.below(2)];
+        let mut metadata = ours_api::Metadata::new(
+            "tproxy".into(),
+            "tproxy",
+            network,
+            source,
+            destination.into(),
+        );
+        metadata.learn().domain = domain.map(Into::into);
+        metadata
+    }
+
+    /// What the rules take to the process is captured, whatever the rules: a connection left out
+    /// goes around the proxy. Where its domain is known to be absent, nothing else is.
+    #[test]
+    fn what_is_captured_is_what_the_rules_take_to_the_process() {
+        use ours_route_api::walk::{Decision, walk};
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for round in 0..1000 {
+            let all = round % 2 == 1;
+            let (mode, last) = match all {
+                true => (Mode::All, rng.pick(&["direct", "proxy"])),
+                false => (Mode::Rules, "direct"),
+            };
+            let headless = |rng: &mut Rng| loop {
+                let rule = condition(rng, all, 1);
+                if !rule.contains("inbound") && !rule.contains("ip_is_private") {
+                    return format!("{{{rule}}}");
+                }
+            };
+            let sets = format!(
+                r#"[{{"tag": "one", "rules": [{}]}}, {{"tag": "several", "rules": [{}, {}]}}]"#,
+                headless(&mut rng),
+                headless(&mut rng),
+                headless(&mut rng)
+            );
+            let rules: Vec<String> = (0..1 + rng.below(5))
+                .map(|_| {
+                    let conditions = condition(&mut rng, all, 0);
+                    let outbound = rng.pick(&["direct", "proxy"]);
+                    format!(r#"{{{conditions}, "outbound": "{outbound}"}}"#)
+                })
+                .collect();
+            let text = format!(
+                r#"{{{FAKE}, {OUTBOUNDS}, "route": {{"rule_set": {sets}, "rules": [{}], "final": "{last}"}}}}"#,
+                rules.join(", ")
+            );
+            let (world, compiled) = compiled(&text);
+            let captured = capture(&world, compiled.as_ref(), mode, "tproxy").elements;
+            for _ in 0..60 {
+                let domain = all.then(|| rng.pick(&["a.example.com", "example.org", "b.test"]));
+                let metadata = metadata(&mut rng, domain);
+                let Destination::Socket(to) = metadata.destination else {
+                    unreachable!()
+                };
+                let decided = match walk(compiled.as_ref(), &metadata, None).0 {
+                    Decision::Outbound(tag) => tag == "proxy",
+                    Decision::Default => last == "proxy",
+                    other => panic!("{other:?}"),
+                };
+                let protocol = match metadata.network {
+                    ours_api::Network::Tcp => TCP,
+                    ours_api::Network::Udp => UDP,
+                };
+                let held = captured.iter().any(|range| {
+                    range.protocol == protocol
+                        && (range.ports.0..=range.ports.1).contains(&to.port())
+                        && range.holds(to.ip(), Some(metadata.source.ip()))
+                });
+                let fake = to.ip() == IpAddr::from([198, 18, 0, 1]);
+                let wanted = decided || fake;
+                assert!(
+                    held == wanted || (all && held),
+                    "{mode:?} captures {held}, the rules want {wanted}: {:?} {} -> {to} {domain:?}\n{text}",
+                    metadata.network,
+                    metadata.source
+                );
+            }
+        }
     }
 }

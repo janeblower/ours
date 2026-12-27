@@ -11,8 +11,8 @@ English | [Русский](../../ru/architecture/crates/testkit.md)
 - `try_config(text, decoders) -> Result<Config, String>` — the same, with an error.
 - `free_port()` — a loopback port free for both TCP and UDP, from 20000–32000: below
   the Linux ephemeral range (32768–60999), because a port from `bind(0)` may go to
-  another test's outgoing socket before the server under test takes it. The helper releases
-  both sockets before returning, so another process can still take the port. If the test owns
+  another test's outgoing socket before the server under test takes it. No other test that
+  takes its ports here gets the same one, but nothing holds the port itself. If the test owns
   the listener, bind it to port 0 and read the address while keeping the socket open.
 - `duplex(capacity) -> (Stream, DuplexStream)` — an inbound's stream and its peer, in memory.
 - `datagrams() -> (Box<dyn PacketConn>, Datagrams)` — an inbound's packet flow and its client,

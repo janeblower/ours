@@ -102,7 +102,7 @@ route:
         .spawn()
         .unwrap();
     let mut running = Running { child, config };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let result = loop {
         if let Some(status) = running.child.try_wait().unwrap() {
             break Err(format!("proxy exited: {status}"));

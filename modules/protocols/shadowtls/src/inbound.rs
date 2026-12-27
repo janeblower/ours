@@ -881,4 +881,197 @@ mod tests {
             );
         }
     }
+
+    /// The handshake server: each connection to it is handed to the test.
+    struct Site(tokio::sync::mpsc::UnboundedSender<tokio::io::DuplexStream>);
+
+    impl ours_api::udp::UdpDialer for Site {
+        fn addresses<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, io::Result<(Vec<std::net::IpAddr>, u16, bool)>> {
+            unimplemented!()
+        }
+        fn udp_socket(
+            &self,
+            _: SocketAddr,
+        ) -> BoxFuture<'_, io::Result<(tokio::net::UdpSocket, bool)>> {
+            unimplemented!()
+        }
+        fn packet<'a>(
+            &'a self,
+            _: &'a Metadata,
+        ) -> BoxFuture<'a, io::Result<Box<dyn ours_api::PacketConn>>> {
+            unimplemented!()
+        }
+    }
+
+    impl Dialer for Site {
+        fn stream<'a>(&'a self, _: &'a Metadata) -> BoxFuture<'a, io::Result<Stream>> {
+            let (near, far) = tokio::io::duplex(1 << 16);
+            self.0.send(far).unwrap();
+            Box::pin(async { Ok(Stream::Boxed(Box::new(near))) })
+        }
+        fn host_cell(&self) -> &ours_api::host::HostCell {
+            unimplemented!()
+        }
+        fn set_table(&self, _: &Arc<DialTable>) {}
+    }
+
+    /// A connection to an inbound of `version`: the client's end, the handshake server's once it
+    /// is dialled, and what the inbound makes of the client.
+    fn serve(
+        version: i64,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::sync::mpsc::UnboundedReceiver<tokio::io::DuplexStream>,
+        tokio::task::JoinHandle<Served>,
+    ) {
+        let (dialled, sites) = tokio::sync::mpsc::unbounded_channel();
+        let (server, client) = tokio::io::duplex(1 << 16);
+        let settings = Settings {
+            tag: "in".into(),
+            version,
+            password: "secret".into(),
+            users: vec![User {
+                name: "alice".into(),
+                password: "secret".into(),
+                access: Access::default(),
+            }],
+            strict_mode: true,
+            wildcard: WildcardSNI::Off,
+            detour: String::new(),
+            options: ShadowTLSInboundOptions::default(),
+            targets: OnceLock::new(),
+            closed: tokio::sync::watch::Sender::new(false),
+        };
+        let targets = Targets {
+            default: Target {
+                server: Some(Destination::Domain("site.test".into(), 443)),
+                dialer: Arc::new(Site(dialled)),
+            },
+            by_name: HashMap::new(),
+        };
+        let source = "192.0.2.1:1".parse().unwrap();
+        let served = ours_api::task::spawn(async move {
+            match version {
+                2 => v2(Box::new(server), source, &settings, &targets).await,
+                _ => v3(Box::new(server), source, &settings, &targets).await,
+            }
+        });
+        (client, sites, served)
+    }
+
+    /// A ClientHello signed with `password`.
+    fn hello(password: &str) -> Vec<u8> {
+        let mut message = vec![1, 0, 0, 73, 3, 3];
+        message.extend_from_slice(&[7; 32]);
+        message.push(32);
+        message.extend_from_slice(&[0; 32]);
+        message.extend_from_slice(&[0, 2, 0x13, 0x01, 1, 0]);
+        let mut session_id = [0; 32];
+        crate::frame::sign_client_hello(password, &message, &mut session_id);
+        message[39..71].copy_from_slice(&session_id);
+        [&[HANDSHAKE, 3, 1, 0, message.len() as u8][..], &message].concat()
+    }
+
+    /// The TLS 1.3 ServerHello of random `[3; 32]`.
+    fn answer() -> Vec<u8> {
+        let mut frame = vec![HANDSHAKE, 3, 3, 0, 50, 2, 0, 0, 46, 3, 3];
+        frame.extend_from_slice(&[3; 32]);
+        frame.extend_from_slice(&[0, 0x13, 0x01, 0, 0, 6, 0, 43, 0, 2, 3, 4]);
+        frame[4] = (frame.len() - HEADER) as u8;
+        frame
+    }
+
+    async fn expect(stream: &mut tokio::io::DuplexStream, bytes: &[u8], what: &str) {
+        let mut read = vec![0; bytes.len()];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut read))
+            .await
+            .unwrap_or_else(|_| panic!("{what}: nothing came"))
+            .unwrap();
+        assert!(read == bytes, "{what}: {read:02x?}");
+    }
+
+    /// Whoever cannot sign gets the handshake server, byte for byte: a hello of no user, and
+    /// after a user's hello, data that its chain does not sign.
+    #[tokio::test]
+    async fn a_version_3_client_is_taken_only_by_its_signatures() {
+        let (mut client, mut sites, served) = serve(3);
+        let stranger = hello("guess");
+        client.write_all(&stranger).await.unwrap();
+        let mut site = sites.recv().await.unwrap();
+        expect(&mut site, &stranger, "a stranger's hello").await;
+        site.write_all(&answer()).await.unwrap();
+        expect(&mut client, &answer(), "the site's answer").await;
+        client.write_all(b"anything").await.unwrap();
+        expect(&mut site, b"anything", "a stranger's data").await;
+        drop((client, site));
+        assert!(served.await.unwrap().unwrap().is_none());
+
+        let (mut client, mut sites, served) = serve(3);
+        let hello_of_alice = hello("secret");
+        client.write_all(&hello_of_alice).await.unwrap();
+        let mut site = sites.recv().await.unwrap();
+        expect(&mut site, &hello_of_alice, "a user's hello").await;
+        site.write_all(&answer()).await.unwrap();
+        expect(&mut client, &answer(), "the site's answer").await;
+        let signed = |password: &str| {
+            let (mut chain, _) = chains(password, &[3; 32], true);
+            chain.update(b"data");
+            let mut frame = vec![APPLICATION_DATA, 3, 3, 0, 8];
+            frame.extend_from_slice(&sum::<HMAC>(&chain));
+            frame.extend_from_slice(b"data");
+            frame
+        };
+        client.write_all(&signed("guess")).await.unwrap();
+        expect(&mut site, &signed("guess"), "data nobody signed").await;
+        client.write_all(&signed("secret")).await.unwrap();
+        let (mut conn, user) = served.await.unwrap().unwrap().expect("a user's data");
+        assert_eq!(&*user.unwrap().name, "alice");
+        let mut data = [0; 4];
+        conn.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"data");
+        assert_eq!(site.read(&mut data).await.unwrap(), 0, "the site is left");
+    }
+
+    /// A version 2 client proves itself by the hash of what it was sent: other data goes to the
+    /// handshake server, and after a few such records so does the connection.
+    #[tokio::test]
+    async fn a_version_2_client_is_taken_only_by_its_proof() {
+        let record = |data: &[u8]| {
+            let length = (data.len() as u16).to_be_bytes();
+            [&[APPLICATION_DATA, 3, 3][..], &length, data].concat()
+        };
+        for proven in [true, false] {
+            let (mut client, mut sites, served) = serve(2);
+            let hello = hello("any");
+            client.write_all(&hello).await.unwrap();
+            let mut site = sites.recv().await.unwrap();
+            expect(&mut site, &hello, "the hello").await;
+            site.write_all(&answer()).await.unwrap();
+            expect(&mut client, &answer(), "the site's answer").await;
+            let mut proof = hmac("secret");
+            proof.update(&answer());
+            let mut data = sum::<8>(&proof).to_vec();
+            data.extend_from_slice(b"request");
+            if proven {
+                client.write_all(&record(&data)).await.unwrap();
+                let (mut conn, _) = served.await.unwrap().unwrap().expect("a proven client");
+                let mut request = [0; 7];
+                conn.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"request");
+                continue;
+            }
+            data[0] ^= 1;
+            for _ in 0..FALLBACK_AFTER + 1 {
+                client.write_all(&record(&data)).await.unwrap();
+                expect(&mut site, &record(&data), "an unproven record").await;
+            }
+            client.write_all(b"not even TLS").await.unwrap();
+            expect(&mut site, b"not even TLS", "a stranger's bytes").await;
+            drop((client, site));
+            assert!(served.await.unwrap().unwrap().is_none());
+        }
+    }
 }

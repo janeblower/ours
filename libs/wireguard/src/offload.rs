@@ -685,6 +685,92 @@ mod tests {
         checksummed(packet)
     }
 
+    #[test]
+    fn a_tcp6_super_packet_splits_into_valid_segments() {
+        let payload: Vec<u8> = (0..3000u32).map(|i| (i * 11) as u8).collect();
+        let mut packet = tcp6(u32::MAX - 100, 0x99, &payload);
+        let hdr = VnetHdr {
+            flags: FLAG_NEEDS_CSUM,
+            gso_type: GSO_TCPV6 | GSO_ECN,
+            hdr_len: 60,
+            gso_size: 1400,
+            csum_start: 40,
+            csum_offset: 16,
+        };
+        assert_eq!(segment_len(&hdr, &packet), Some(1460));
+        let mut out = vec![0u8; 1500 * 3];
+        let mut lens = Vec::new();
+        split(&hdr, &mut packet, &mut out, 1500, 0, &mut lens).unwrap();
+        assert_eq!(lens, [1460, 1460, 260]);
+        let mut joined = Vec::new();
+        for (index, len) in lens.iter().enumerate() {
+            let segment = &out[index * 1500..index * 1500 + len];
+            assert!(checksums_valid(segment), "segment {index}");
+            assert_eq!(ip_len(segment), Some(*len), "segment {index}");
+            let seq = u32::from_be_bytes(segment[44..48].try_into().unwrap());
+            assert_eq!(seq, (u32::MAX - 100).wrapping_add(index as u32 * 1400));
+            // CWR belongs to the first segment, PSH and FIN to the last.
+            assert_eq!(segment[53], [0x90, 0x10, 0x19][index], "segment {index}");
+            joined.extend_from_slice(&segment[60..]);
+        }
+        assert_eq!(joined, payload);
+        assert_eq!(
+            split(&hdr, &mut packet, &mut out[..3000], 1500, 0, &mut lens),
+            Err(SplitError::TooMany)
+        );
+    }
+
+    #[test]
+    fn a_udp_super_packet_splits_into_valid_datagrams() {
+        let payload: Vec<u8> = (0..2500u32).map(|i| (i * 5) as u8).collect();
+        for v6 in [false, true] {
+            let mut packet = match v6 {
+                false => tcp4(0, 0, &[])[..20].to_vec(),
+                true => tcp6(0, 0, &[])[..40].to_vec(),
+            };
+            let transport = packet.len();
+            packet[if v6 { 6 } else { 9 }] = UDP;
+            packet.extend_from_slice(&[0x12, 0x34, 0, 53, 0, 0, 0, 0]);
+            packet.extend_from_slice(&payload);
+            let len = packet.len();
+            set_ip_len(&mut packet, v6, len);
+            let hdr = VnetHdr {
+                flags: FLAG_NEEDS_CSUM,
+                gso_type: GSO_UDP_L4,
+                hdr_len: transport as u16 + 8,
+                gso_size: 1200,
+                csum_start: transport as u16,
+                csum_offset: 6,
+            };
+            let header = transport + 8;
+            assert_eq!(segment_len(&hdr, &packet), Some(header + 1200));
+            let mut out = vec![0u8; 1500 * 3];
+            let mut lens = Vec::new();
+            split(&hdr, &mut packet, &mut out, 1500, 0, &mut lens).unwrap();
+            assert_eq!(lens, [header + 1200, header + 1200, header + 100]);
+            let mut joined = Vec::new();
+            for (index, len) in lens.iter().enumerate() {
+                let datagram = &out[index * 1500..index * 1500 + len];
+                assert_eq!(ip_len(datagram), Some(*len), "v6 {v6}, {index}");
+                let udp = &datagram[transport..];
+                assert_eq!(&udp[..4], &[0x12, 0x34, 0, 53], "v6 {v6}, {index}");
+                assert_eq!(udp[4..6], (udp.len() as u16).to_be_bytes());
+                let (source, destination) = addresses(datagram, v6);
+                assert_eq!(
+                    fold(sum(udp, pseudo(source, destination, UDP, udp.len()))),
+                    0xffff,
+                    "v6 {v6}, {index}"
+                );
+                if !v6 {
+                    assert_eq!(fold(sum(&datagram[..20], 0)), 0xffff, "{index}");
+                    assert_eq!(datagram[4..6], (index as u16).to_be_bytes());
+                }
+                joined.extend_from_slice(&udp[8..]);
+            }
+            assert_eq!(joined, payload, "v6 {v6}");
+        }
+    }
+
     /// A peer that authenticated sends any packet it likes: one cut short, garbled or padded,
     /// before or after a segment of its flow, is coalesced or passed alone without a panic.
     #[test]

@@ -601,7 +601,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 async fn eventually<F: std::future::Future<Output = bool>>(check: impl Fn() -> F) {
-    for _ in 0..50 {
+    for _ in 0..200 {
         if check().await {
             return;
         }

@@ -44,18 +44,23 @@ async fn tunnel_early_bulk_and_half_close() {
     .await
     .unwrap();
 }
-/// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.
-async fn answer(stream: &mut Stream) -> String {
+/// What came back until the peer stopped for a moment after as much as `want`, with the `Date`
+/// value as `<date>`.
+async fn answer(stream: &mut Stream, want: &str) -> String {
+    // A date is 29 bytes.
+    let length = want.len() + 23 * want.matches("<date>").count();
     let mut got = Vec::new();
     let mut chunk = [0; 4096];
-    while let Ok(Ok(n)) =
-        tokio::time::timeout(Duration::from_millis(200), stream.read(&mut chunk)).await
-    {
-        if n == 0 {
-            got.extend_from_slice(b"<closed>");
-            break;
+    loop {
+        let wait = Duration::from_millis(if got.len() < length { 5000 } else { 200 });
+        match tokio::time::timeout(wait, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => {
+                got.extend_from_slice(b"<closed>");
+                break;
+            }
+            Ok(Ok(n)) => got.extend_from_slice(&chunk[..n]),
+            _ => break,
         }
-        got.extend_from_slice(&chunk[..n]);
     }
     let text = String::from_utf8(got).unwrap();
     let mut out = String::new();
@@ -103,7 +108,7 @@ async fn refusals_answer_as_go_does() {
         });
         client.write_all(request).await.unwrap();
         assert_eq!(
-            answer(&mut client).await,
+            answer(&mut client, &want).await,
             want,
             "{:?}",
             String::from_utf8_lossy(request)
@@ -130,10 +135,8 @@ async fn a_kept_connection_upgrades_later() {
             .unwrap()
     });
     client.write_all(b"GET / HTTP/1.1\r\nHost: cdn\r\n\r\nGET /test HTTP/1.1\r\nHost: cdn\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nearly").await.unwrap();
-    assert_eq!(
-        answer(&mut client).await,
-        "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nDate: <date>\r\n\r\n"
-    );
+    let want = "HTTP/1.1 404 Not Found\r\nDate: <date>\r\nContent-Length: 0\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nDate: <date>\r\n\r\n";
+    assert_eq!(answer(&mut client, want).await, want);
     let mut early = [0; 5];
     task.await
         .unwrap()

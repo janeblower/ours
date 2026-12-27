@@ -299,6 +299,7 @@ mod tests {
                 .paths,
             ["/usr/bin/true"]
         );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -315,5 +316,6 @@ mod tests {
         let root = fixture("none");
         process(&root, "50", 1000, "/usr/bin/curl", &[80]);
         assert_eq!(Cache::default().process(&root, 81, 1000).unwrap(), None);
+        fs::remove_dir_all(root).unwrap();
     }
 }

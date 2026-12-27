@@ -7,7 +7,7 @@ pub use std::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
 pub use fallback::AtomicU64;
 
-#[cfg(not(target_has_atomic = "64"))]
+#[cfg(any(test, not(target_has_atomic = "64")))]
 mod fallback {
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
@@ -67,17 +67,25 @@ mod fallback {
 
 #[cfg(test)]
 mod tests {
-    use super::AtomicU64;
     use std::sync::atomic::Ordering::Relaxed;
+
+    macro_rules! counts_as_std {
+        ($counter:ty) => {
+            let counter = <$counter>::new(u64::MAX);
+            assert_eq!(counter.fetch_add(2, Relaxed), u64::MAX);
+            assert_eq!(counter.swap(7, Relaxed), 1);
+            assert_eq!(counter.compare_exchange(0, 9, Relaxed, Relaxed), Err(7));
+            assert_eq!(counter.load(Relaxed), 7);
+            assert_eq!(counter.compare_exchange(7, 9, Relaxed, Relaxed), Ok(7));
+            assert_eq!(counter.load(Relaxed), 9);
+            counter.store(1 << 40, Relaxed);
+            assert_eq!(counter.load(Relaxed), 1 << 40);
+        };
+    }
 
     #[test]
     fn matches_std_semantics() {
-        let counter = AtomicU64::new(u64::MAX);
-        assert_eq!(counter.fetch_add(2, Relaxed), u64::MAX);
-        assert_eq!(counter.swap(7, Relaxed), 1);
-        assert_eq!(counter.compare_exchange(0, 9, Relaxed, Relaxed), Err(7));
-        assert_eq!(counter.compare_exchange(7, 9, Relaxed, Relaxed), Ok(7));
-        counter.store(1 << 40, Relaxed);
-        assert_eq!(counter.load(Relaxed), 1 << 40);
+        counts_as_std!(super::AtomicU64);
+        counts_as_std!(super::fallback::AtomicU64);
     }
 }

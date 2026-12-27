@@ -131,3 +131,27 @@ async fn scalar_fallback_and_truncation_are_explicit() {
         io::ErrorKind::InvalidData
     );
 }
+
+/// A datagram too large for its buffer is reported in its own place: its neighbours in the batch
+/// come through.
+#[tokio::test]
+async fn a_cut_datagram_leaves_its_neighbours_in_a_batch() {
+    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    for data in [&b"one"[..], b"too large", b"two"] {
+        sender
+            .send_to(data, receiver.local_addr().unwrap())
+            .await
+            .unwrap();
+    }
+    receiver.readable().await.unwrap();
+    let mut data = [[0; 3]; 4];
+    let mut buffers: Vec<_> = data.iter_mut().map(|data| IoSliceMut::new(data)).collect();
+    let messages = udp::receive(&receiver, &mut buffers, &mut true).unwrap();
+    let lens: Vec<_> = messages
+        .into_iter()
+        .map(|message| message.map(|meta| meta.len).map_err(|error| error.kind()))
+        .collect();
+    assert_eq!(lens, [Ok(3), Err(io::ErrorKind::InvalidData), Ok(3)]);
+    assert_eq!((&data[0], &data[2]), (b"one", b"two"));
+}

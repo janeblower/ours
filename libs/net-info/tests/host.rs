@@ -1,15 +1,27 @@
 //! The host as this process sees it, on whatever machine the tests run: what the kernel reports
 //! must parse into the same shape the unit fixtures assume, and a lookup that cannot work here
 //! (no privileges for another process's socket, no lease file) must be an answer, not a panic.
-//! Tests that need a table this kernel does not have skip themselves.
 
+use std::io;
 use std::net::SocketAddr;
 
 use ours_net_info::{Network, Protocol, Snapshot};
 
+/// What the kernel answered. qemu-user, which the big-endian tests run under, lacks the netlink
+/// families asked here: only there may a table be missing.
+fn answer<T>(result: io::Result<T>) -> Option<T> {
+    match result {
+        Err(error) if cfg!(target_endian = "big") => {
+            eprintln!("skipped: {error}");
+            None
+        }
+        result => Some(result.expect("the kernel answers without privileges")),
+    }
+}
+
 #[test]
 fn the_host_has_links_and_a_loopback() {
-    let Ok(links) = ours_net_info::netlink::links() else {
+    let Some(links) = answer(ours_net_info::netlink::links()) else {
         return;
     };
     assert!(!links.is_empty(), "a host with no interface has no network");
@@ -25,7 +37,7 @@ fn the_host_has_links_and_a_loopback() {
 
 #[test]
 fn the_default_route_names_an_interface_the_link_table_has() {
-    let Ok(snapshot) = Snapshot::read() else {
+    let Some(snapshot) = answer(Snapshot::read()) else {
         return;
     };
     let Some(index) = snapshot.default_index else {
@@ -45,7 +57,7 @@ fn the_default_route_names_an_interface_the_link_table_has() {
 
 #[test]
 fn the_address_table_lists_the_loopback() {
-    let Ok(addresses) = ours_net_info::netlink::addresses_of("lo") else {
+    let Some(addresses) = answer(ours_net_info::netlink::addresses_of("lo")) else {
         return;
     };
     assert!(
@@ -56,43 +68,40 @@ fn the_address_table_lists_the_loopback() {
 
 #[test]
 fn a_snapshot_reads_the_same_tables_twice() {
-    let Ok(snapshot) = Snapshot::read() else {
+    let Some(snapshot) = answer(Snapshot::read()) else {
         return;
     };
     // The kernel's dumps are ordered; two reads of an unchanged table agree on the default
     // interface at least, which is what a strategy chooses by.
-    let Ok(again) = Snapshot::read() else { return };
+    let Some(again) = answer(Snapshot::read()) else {
+        return;
+    };
     assert_eq!(snapshot.default_index, again.default_index);
 }
 
 /// The uid the test runs as, from the id of the process.
-fn unsafe_uid() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| ours_net_info::proc::parse_uid(&status))
-        .unwrap_or(0)
+fn own_uid() -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    ours_net_info::proc::parse_uid(&status).expect("a process has a uid")
 }
 
 #[tokio::test]
 async fn a_local_connection_has_a_process_that_is_this_test() {
     use tokio::net::TcpListener;
-    let Ok(listener) = TcpListener::bind("127.0.0.1:0").await else {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    // Held open to the end: the lookup of a socket that is closing finds nothing.
+    let (accepted, stream) =
+        tokio::join!(listener.accept(), tokio::net::TcpStream::connect(address));
+    let (_accepted, stream) = (accepted.unwrap(), stream.unwrap());
+    let source = stream.local_addr().unwrap();
+    // A process may always read its own entry of `/proc`.
+    let network = Network::new().unwrap();
+    let Some(found) = answer(network.process(Protocol::Tcp, source, Some(address))) else {
         return;
     };
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let _ = listener.accept().await;
-    });
-    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    let source = stream.local_addr().unwrap();
-    // The connection is ours: a test binary run by the user. Without permission to read the
-    // process (`hidepid`, another user) the lookup answers nothing; on a host where the socket
-    // table cannot be read at all it answers this process, when the test does have permission.
-    let Ok(network) = Network::new() else { return };
-    let found = network.process(Protocol::Tcp, source, Some(address));
-    let Ok(process) = found else { return };
-    let Some(process) = process else { return };
-    assert_eq!(process.uid, unsafe_uid());
+    let process = found.expect("the socket has a process");
+    assert_eq!(process.uid, own_uid());
     let this = std::env::current_exe().unwrap();
     assert!(
         process
@@ -102,12 +111,11 @@ async fn a_local_connection_has_a_process_that_is_this_test() {
         "the process the socket belongs to is this test {this:?}: {:?}",
         process.paths
     );
-    drop(stream);
 }
 
 #[test]
 fn a_neighbour_lookup_for_a_remote_address_is_an_answer() {
-    let Ok(network) = Network::new() else { return };
+    let network = Network::new().unwrap();
     // Nothing outside the local network is in a neighbour table, so this is `None` or the
     // resolver's answer; either way it must not be an error.
     let address: std::net::IpAddr = "192.0.2.1".parse().unwrap();
@@ -118,11 +126,11 @@ fn a_neighbour_lookup_for_a_remote_address_is_an_answer() {
 
 #[test]
 fn a_flow_without_a_socket_is_no_process() {
-    let Ok(network) = Network::new() else { return };
+    let network = Network::new().unwrap();
     // No socket is bound to this port: a loopback address and a port nothing listens on.
     let source: SocketAddr = "127.0.0.1:1".parse().unwrap();
     let destination: SocketAddr = "127.0.0.1:2".parse().unwrap();
-    let Ok(found) = network.process(Protocol::Tcp, source, Some(destination)) else {
+    let Some(found) = answer(network.process(Protocol::Tcp, source, Some(destination))) else {
         return;
     };
     assert!(found.is_none(), "{found:?}");
@@ -130,7 +138,7 @@ fn a_flow_without_a_socket_is_no_process() {
 
 #[test]
 fn generic_netlink_resolves_its_own_controller() {
-    let Ok(family) = ours_net_info::genl::family("nlctrl") else {
+    let Some(family) = answer(ours_net_info::genl::family("nlctrl")) else {
         return;
     };
     assert_eq!(
@@ -142,5 +150,16 @@ fn generic_netlink_resolves_its_own_controller() {
     assert!(
         matches!(missing, Ok(None)),
         "an unknown family is none, not {missing:?}"
+    );
+}
+
+/// A dump the kernel refuses is its error, not an empty table.
+#[test]
+fn a_refused_dump_is_an_error() {
+    let result = ours_net_info::netlink::dump(0x7fff, &[0; 16]);
+    let error = result.expect_err("no such message type").raw_os_error();
+    assert!(
+        cfg!(target_endian = "big") || error == Some(95),
+        "EOPNOTSUPP, not {error:?}"
     );
 }

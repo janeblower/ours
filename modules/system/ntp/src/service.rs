@@ -359,11 +359,16 @@ mod tests {
 
     /// A server that answers as sing's reference does: the request's transmit time back as the
     /// origin, its own receive and transmit moved by `skew`, which may be negative.
+    async fn mock_server(skew: i64) -> SocketAddr {
+        answering(skew, |_| ()).await
+    }
+
+    /// The same, `change` applied to each response.
     #[expect(
         clippy::disallowed_methods,
         reason = "measures the host's clock against the servers'"
     )]
-    async fn mock_server(skew: i64) -> SocketAddr {
+    async fn answering(skew: i64, change: fn(&mut Message)) -> SocketAddr {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = socket.local_addr().unwrap();
         ours_api::task::spawn(async move {
@@ -385,6 +390,7 @@ mod tests {
                 response.reference = NtpTime::from_time(now - Duration::from_secs(60)).0;
                 response.receive = NtpTime::from_time(now).0;
                 response.transmit = NtpTime::from_time(now).0;
+                change(&mut response);
                 let _ = socket.send_to(&response.encode(), from).await;
             }
         });
@@ -472,6 +478,28 @@ mod tests {
         let moved = clock.now();
         let local = SystemTime::now();
         assert!(moved.duration_since(local).unwrap_or_default() > Duration::from_secs(80));
+    }
+
+    /// A reply to nothing this client asked, or of a server that has no time to give, moves no
+    /// clock: anybody who guesses the port may send one.
+    #[tokio::test]
+    async fn a_reply_that_is_no_answer_leaves_the_clock() {
+        let clock = Clock::new();
+        update(&clock, &options_for(mock_server(90).await)).await;
+        let kept = clock.offset();
+        assert!(kept.as_nanos() > 0);
+        type Change = (&'static str, fn(&mut Message));
+        let changes: [Change; 5] = [
+            ("another request's origin", |reply| reply.origin ^= 1),
+            ("no origin", |reply| reply.origin = 0),
+            ("a client's mode", |reply| reply.li_vn_mode = 0x23),
+            ("a kiss of death", |reply| reply.stratum = 0),
+            ("no transmit time", |reply| reply.transmit = 0),
+        ];
+        for (what, change) in changes {
+            update(&clock, &options_for(answering(3600, change).await)).await;
+            assert_eq!(clock.offset(), kept, "{what}");
+        }
     }
 
     #[test]

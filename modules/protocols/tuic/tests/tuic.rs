@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use ours_api::Module;
 use ours_api::{Metadata, Network, Stream};
@@ -102,7 +102,7 @@ impl Pair {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tcp_gets_through_on_one_connection() {
+async fn tcp_gets_through() {
     let target = echo_server().await;
     let pair = pair("password", "").await;
     for size in [5, 3_000_000, 70_000, 1] {
@@ -131,6 +131,74 @@ async fn a_wrong_password_gets_nothing() {
     {
         Ok(0) | Err(_) => {}
         Ok(n) => panic!("{n} bytes came back from a refused connection"),
+    }
+    pair.server.close(&pair.runtime).await;
+}
+
+/// A stream asked for ahead of the authentication waits for it: it is served once the token is
+/// right, and never when it is wrong, repeated or does not come in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_is_served_to_an_authenticated_client_only() {
+    use ours_mod_tuic::protocol;
+    let target = echo_server().await;
+    let pair = pair("password", "").await;
+    let certificates = ours_mod_tls::Certificates::new(None).unwrap();
+    let options = ours_tls_options::OutboundTLSOptions {
+        server_name: "example.com".to_string(),
+        insecure: true,
+        ..Default::default()
+    };
+    let config = ours_quic::tls::Factory::new(certificates)
+        .client(&options, "example.com", &[])
+        .unwrap()
+        .config(Arc::new(ours_quic::TransportConfig::default()))
+        .unwrap();
+    let mut endpoint = ours_quic::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config);
+    let known = protocol::parse_uuid(UUID).unwrap();
+    for (case, uuid, passwords, served) in [
+        ("authenticated", known, &["password"][..], true),
+        ("no authentication", known, &[], false),
+        ("another password", known, &["guess"], false),
+        ("another user", [7; 16], &["password"], false),
+        (
+            "authenticated twice",
+            known,
+            &["password", "password"],
+            false,
+        ),
+    ] {
+        let connection = endpoint
+            .connect(([127, 0, 0, 1], pair.port).into(), "example.com")
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        let request = protocol::connect(&target.into()).unwrap();
+        send.write_all(&request).await.unwrap();
+        for password in passwords {
+            let token = protocol::token(&connection, &uuid, password).unwrap();
+            let mut auth = connection.open_uni().await.unwrap();
+            auth.write_all(&protocol::authenticate(&uuid, &token))
+                .await
+                .unwrap();
+            auth.finish().unwrap();
+        }
+        if served {
+            send.write_all(b"hello").await.unwrap();
+            let mut back = [0; 5];
+            let echo = ours_quic::RecvStream::read_exact(&mut receive, &mut back);
+            tokio::time::timeout(Duration::from_secs(5), echo)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&back, b"hello");
+        } else {
+            tokio::time::timeout(Duration::from_secs(10), connection.closed())
+                .await
+                .unwrap_or_else(|_| panic!("{case}: the connection is kept"));
+        }
+        connection.close(0u32.into(), b"");
     }
     pair.server.close(&pair.runtime).await;
 }

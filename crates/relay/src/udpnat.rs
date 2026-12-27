@@ -675,21 +675,71 @@ mod tests {
             .map(|addr| addr.parse().unwrap())
             .into();
 
-        let mut first = nat
+        let _first = nat
             .push(clients[0], remote.clone(), packet(b"one"), reply)
             .expect("first packet opens a flow");
-        let _second = nat
+        let mut second = nat
             .push(clients[1], remote.clone(), packet(b"two"), reply)
             .expect("second packet opens a flow");
+        // The first flow is the older one, but the second has now been idle for longer.
+        assert!(
+            nat.push(clients[0], remote.clone(), packet(b"more"), reply)
+                .is_none()
+        );
         let _third = nat
             .push(clients[2], remote.clone(), packet(b"three"), reply)
-            .expect("third packet evicts the first");
-        assert_eq!(nat.len(), 2);
+            .expect("third packet evicts the second");
+        assert_eq!((nat.len(), nat.stats().evicted), (2, 1));
+        assert!(
+            nat.push(clients[0], remote.clone(), packet(b"again"), reply)
+                .is_none(),
+            "the first flow goes on"
+        );
         // The evicted flow's first packet stays queued; once drained, its channel is closed, which
         // ends its relay.
-        let (_, destination) = poll_fn(|cx| first.poll_recv(cx)).await.unwrap();
+        let (_, destination) = poll_fn(|cx| second.poll_recv(cx)).await.unwrap();
         assert_eq!(destination, remote);
-        assert!(poll_fn(|cx| first.poll_recv(cx)).await.is_err());
+        assert!(poll_fn(|cx| second.poll_recv(cx)).await.is_err());
+    }
+
+    /// The relay of an evicted flow ends after a new flow of the same client has taken its key.
+    #[tokio::test]
+    async fn an_evicted_flow_ending_late_leaves_the_flow_that_took_its_key() {
+        let nat = UdpNat::new(UdpNatConfig {
+            filtering: UDPNATBehavior::AddressAndPortDependent,
+            max_flows: 1,
+            ..UdpNatConfig::default()
+        });
+        let (client, other) = (
+            "10.0.0.2:5000".parse().unwrap(),
+            "10.0.0.3:5000".parse().unwrap(),
+        );
+        let remote = destination("203.0.113.1:53");
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let reply = replies(&sent);
+
+        let mut evicted = nat
+            .push(client, remote.clone(), packet(b"one"), reply)
+            .unwrap();
+        let _other = nat
+            .push(other, remote.clone(), packet(b"two"), reply)
+            .unwrap();
+        let mut current = nat
+            .push(client, remote.clone(), packet(b"three"), reply)
+            .expect("the client's flow was evicted, so this opens another");
+        evicted.send(packet(b"stale"), &remote).unwrap();
+        assert!(lock(&sent).is_empty(), "an evicted flow still answers");
+        drop(evicted);
+        assert_eq!(nat.len(), 1);
+        assert!(
+            nat.push(client, remote.clone(), packet(b"four"), reply)
+                .is_none(),
+            "the current flow lost its key"
+        );
+        for want in [&b"three"[..], b"four"] {
+            let (got, _) = poll_fn(|cx| current.poll_recv(cx)).await.unwrap();
+            assert_eq!(&*got, want);
+        }
     }
 
     #[tokio::test]
@@ -722,7 +772,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn address_dependent_filtering_matches_the_port() {
+    async fn address_dependent_filtering_takes_any_port_of_the_address() {
         let nat = UdpNat::new(UdpNatConfig {
             filtering: UDPNATBehavior::AddressDependent,
             ..UdpNatConfig::default()
@@ -768,5 +818,43 @@ mod tests {
         flow.send(packet(b"answer"), &remote).unwrap();
         flow.send(packet(b"spoofed"), &foreign).unwrap();
         assert_eq!(*lock(&sent), [(b"answer".to_vec(), remote, client)]);
+    }
+
+    /// A flow another inbound handed over is served as long as one of the flows it opened runs,
+    /// however quiet, and answered from the address its client sent to.
+    #[tokio::test(start_paused = true)]
+    async fn an_injected_flow_ends_once_idle_with_no_flow_left() {
+        let idle = std::time::Duration::from_secs(10);
+        let nat = UdpNat::new(UdpNatConfig::default());
+        let (conn, mut client) = ours_testkit::datagrams();
+        let injected = Injected::new(conn);
+        let local = destination("203.0.113.1:53");
+        client.send(b"query", local.clone());
+        let (opened, mut flows) = mpsc::unbounded_channel();
+        let serving = ours_api::task::spawn({
+            let nat = Arc::clone(&nat);
+            async move {
+                let source = "10.0.0.2:5000".parse().unwrap();
+                let push = |packet, to: Destination| {
+                    let reply = || Box::new(injected.replies(to.clone())) as Box<dyn ReplySender>;
+                    if let Some(flow) = nat.push(source, to.clone(), packet, reply) {
+                        opened.send(flow).unwrap();
+                    }
+                };
+                injected.serve(&nat, idle, push).await;
+            }
+        });
+        let mut flow = flows.recv().await.unwrap();
+        let (query, to) = poll_fn(|cx| flow.poll_recv(cx)).await.unwrap();
+        assert_eq!((&*query, &to), (&b"query"[..], &local));
+        flow.send(packet(b"answer"), &destination("198.51.100.7:1"))
+            .unwrap();
+        assert_eq!(client.recv().await, (b"answer".to_vec(), local));
+
+        tokio::time::sleep(idle * 3).await;
+        assert!(!serving.is_finished(), "a flow still runs");
+        drop(flow);
+        tokio::time::sleep(idle * 2).await;
+        assert!(serving.is_finished(), "served with no flow left");
     }
 }

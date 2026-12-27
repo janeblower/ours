@@ -71,8 +71,9 @@ impl Drop for Running {
 /// How long the server took to close a connection the client sent `first` on, if it did
 /// within `limit`.
 fn closed_after(port: u16, first: &[u8], limit: Duration) -> Option<Duration> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // The server may accept, and start counting, before `connect` returns here.
     let start = Instant::now();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.write_all(first).unwrap();
     stream.set_read_timeout(Some(limit)).unwrap();
     let mut buffer = [0u8; 4096];
@@ -93,8 +94,8 @@ fn closed_after(port: u16, first: &[u8], limit: Duration) -> Option<Duration> {
     }
 }
 
-/// Runs `ours` on `config` until each of its `inbounds` started.
-fn run(name: &str, config: &str, inbounds: usize) -> Running {
+/// Runs `ours` on `config` until it started, all its inbounds with it.
+fn run(name: &str, config: &str) -> Running {
     let dir = std::env::temp_dir().join(format!("ours-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.yaml");
@@ -122,13 +123,11 @@ fn run(name: &str, config: &str, inbounds: usize) -> Running {
         .lock()
         .unwrap()
         .iter()
-        .filter(|line| line.contains("server started"))
-        .count()
-        < inbounds
+        .all(|line| !line.contains("ours started"))
     {
         assert!(
             Instant::now() < deadline,
-            "the inbounds did not start:\n{}",
+            "it did not start:\n{}",
             running.log.lock().unwrap().join("\n")
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -141,7 +140,7 @@ fn run(name: &str, config: &str, inbounds: usize) -> Running {
 fn a_silent_or_slow_first_request_is_closed() {
     let ports: Vec<u16> = (0..9).map(|_| ours_testkit::free_port()).collect();
     let (config, inbounds) = inbounds(&ports);
-    let running = run("handshake", &config, inbounds.len());
+    let running = run("handshake", &config);
 
     let limit = Duration::from_secs(5);
     let mut failures = Vec::new();
@@ -206,7 +205,7 @@ fn shadowtls_v2_closes_a_client_the_handshake_server_left() {
         let config = format!(
             "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
         );
-        let running = run("shadowtls-v2", &config, 1);
+        let running = run("shadowtls-v2", &config);
         let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(5));
         assert!(
             closed.is_some(),
@@ -235,7 +234,7 @@ fn shadowtls_v2_keeps_a_stranger_the_handshake_server_answered() {
     let config = format!(
         "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{server}\n    listener:\n      first_request:\n        timeout: 500ms\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
     );
-    let running = run("shadowtls-v2-answered", &config, 1);
+    let running = run("shadowtls-v2-answered", &config);
     let closed = closed_after(port, NAMELESS_HELLO, Duration::from_secs(2));
     assert!(
         closed.is_none(),
@@ -253,7 +252,7 @@ fn shadowtls_v3_gives_a_nameless_hello_to_the_handshake_server() {
     let config = format!(
         "inbounds:\n  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{port}\n      version: 3\n      users:\n        - name: alice\n          password: secret\n      handshake:\n        server: 127.0.0.1:{server}\noutbounds:\n  direct:\n    direct:\nroute:\n  final:\n    outbound: direct\n"
     );
-    let running = run("shadowtls-v3", &config, 1);
+    let running = run("shadowtls-v3", &config);
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.write_all(NAMELESS_HELLO).unwrap();
     let got = received.recv_timeout(Duration::from_secs(5));
@@ -290,6 +289,25 @@ fn listener() -> (std::net::TcpListener, u16) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     (listener, port)
+}
+
+/// The next connection to `listener`; panics if none comes within twenty seconds.
+pub(crate) fn accept(listener: &std::net::TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "nobody connected");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("accept: {error}"),
+        }
+    }
 }
 
 fn local(port: u16) -> TcpStream {
@@ -329,11 +347,11 @@ fn shadowtls_v2_takes_no_ticket_for_data() {
         let (entry, site) = (ours_testkit::free_port(), ours_testkit::free_port());
         let (outbound, server) = listener();
         let config = shadowtls_v2(entry, server, site, true, engine, "");
-        let running = run("shadowtls-v2-ticket", &config, 3);
+        let running = run("shadowtls-v2-ticket", &config);
         let mut flights = Vec::new();
         for _ in 0..2 {
             let mut stream = local(entry);
-            let (mut client, mut site) = (outbound.accept().unwrap().0, local(site));
+            let (mut client, mut site) = (accept(&outbound), local(site));
             site.write_all(&turn(&mut client)).unwrap();
             let flight = turn(&mut site);
             client.write_all(&flight).unwrap();
@@ -369,22 +387,22 @@ fn shadowtls_v2_gives_up_on_a_record_cut_short() {
     let (outbound, server) = listener();
     let limit = "        handshake_timeout: 2s\n";
     let config = shadowtls_v2(entry, server, site, false, limit, "");
-    let running = run("shadowtls-v2-cut", &config, 3);
+    let running = run("shadowtls-v2-cut", &config);
+    let started = Instant::now();
     let mut stream = local(entry);
-    let (mut client, mut site) = (outbound.accept().unwrap().0, local(site));
+    let (mut client, mut site) = (accept(&outbound), local(site));
     site.write_all(&turn(&mut client)).unwrap();
     let flight = turn(&mut site);
     client.write_all(&flight[..flight.len() - 100]).unwrap();
-    let sent = Instant::now();
     turn(&mut client);
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let read = stream.read(&mut [0u8; 1]);
-    let took = sent.elapsed();
+    let took = started.elapsed();
     let silent = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock);
     assert!(
-        !silent && took > Duration::from_secs(1),
+        !silent && took >= Duration::from_secs(2),
         "{read:?} after {took:?}\n{}",
         running.log.lock().unwrap().join("\n")
     );
@@ -420,11 +438,11 @@ fn shadowtls_v2_knows_a_client_by_where_its_handshake_ended() {
                 "  shadowtls-in:\n    shadowtls:\n      listen: 127.0.0.1:{server}\n      version: 2\n      password: secret\n      handshake:\n        server: 127.0.0.1:{back}\n      detour: tunnel\n"
             );
             let config = shadowtls_v2(entry, front, site, late, engine, &more);
-            let running = run("shadowtls-v2-ended", &config, 4);
+            let running = run("shadowtls-v2-ended", &config);
             let mut stream = local(entry);
-            let (mut client, mut server) = (outbound.accept().unwrap().0, local(server));
+            let (mut client, mut server) = (accept(&outbound), local(server));
             server.write_all(&turn(&mut client)).unwrap();
-            let (mut relay, mut site) = (inbound.accept().unwrap().0, local(site));
+            let (mut relay, mut site) = (accept(&inbound), local(site));
             site.write_all(&turn(&mut relay)).unwrap();
             relay.write_all(&turn(&mut site)).unwrap();
             let flight = turn(&mut server);

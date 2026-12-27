@@ -391,13 +391,8 @@ async fn the_server_starts_with_the_bytes_grpc_go_sends() {
         let mut start = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
         start.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0]);
         c.write_all(&start).await.unwrap();
-        let mut got = Vec::new();
-        let mut buf = [0; 64];
-        while let Ok(Ok(n @ 1..)) =
-            tokio::time::timeout(Duration::from_millis(300), c.read(&mut buf)).await
-        {
-            got.extend_from_slice(&buf[..n]);
-        }
+        let mut got = [0; 24];
+        c.read_exact(&mut got).await.unwrap();
         assert_eq!(
             got,
             [
@@ -405,6 +400,8 @@ async fn the_server_starts_with_the_bytes_grpc_go_sends() {
                 0, 0, 0, 4, 1, 0, 0, 0, 0,
             ]
         );
+        let more = tokio::time::timeout(Duration::from_millis(300), c.read(&mut got)).await;
+        assert!(more.is_err(), "after the ACK: {more:?} {got:?}");
     })
     .await
     .unwrap();

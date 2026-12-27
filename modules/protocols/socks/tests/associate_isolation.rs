@@ -27,13 +27,19 @@ async fn socks_associate_rejects_foreign_sender() {
     .unwrap();
     packet.extend_from_slice(b"attacker");
     foreign.send_to(&packet, addr).await.unwrap();
-    let received = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
+    packet.truncate(packet.len() - b"attacker".len());
+    packet.extend_from_slice(b"client");
+    legitimate.send_to(&packet, addr).await.unwrap();
+    let (received, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
         std::future::poll_fn(|cx| flow.poll_recv(cx)),
     )
-    .await;
-    assert!(
-        received.is_err(),
+    .await
+    .expect("the client's own packet came through")
+    .unwrap();
+    assert_eq!(
+        &received[..],
+        b"client",
         "foreign packet accepted; client changed to {:?}",
         flow.client_addr()
     );

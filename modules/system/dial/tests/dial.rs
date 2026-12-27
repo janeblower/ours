@@ -252,9 +252,9 @@ async fn an_override_replaces_where_the_connection_goes() {
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
-/// A UDP server that echoes each datagram back; returns its address.
-async fn udp_echo() -> SocketAddr {
-    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+/// A UDP server on `ip` that echoes each datagram back; returns its address.
+async fn udp_echo(ip: &str) -> SocketAddr {
+    let socket = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
     let address = socket.local_addr().unwrap();
     ours_api::task::spawn(async move {
         let mut buffer = vec![0; 65535];
@@ -268,25 +268,8 @@ async fn udp_echo() -> SocketAddr {
     address
 }
 
-#[tokio::test]
-async fn a_packet_flow_through_a_detour_reaches_the_destination() {
-    let target = udp_echo().await;
-    let table = DialTable::new();
-    let inner = Direct::build("inner", DialOptions::default());
-    table.set(std::collections::HashMap::from([(
-        "inner".to_string(),
-        Arc::clone(&inner) as Arc<dyn Outbound>,
-    )]));
-    inner.dialer.set_table(&table);
-    let outer = Direct::build(
-        "outer",
-        DialOptions {
-            detour: "inner".to_string(),
-            ..DialOptions::default()
-        },
-    );
-    outer.dialer.set_table(&table);
-
+/// Sends a packet to the [`udp_echo`] at `target` through `outbound` and checks it comes back.
+async fn echoed(outbound: &Direct, target: SocketAddr) {
     let metadata = Metadata::new(
         "in".into(),
         "test",
@@ -294,7 +277,7 @@ async fn a_packet_flow_through_a_detour_reaches_the_destination() {
         "192.0.2.1:1000".parse().unwrap(),
         target.into(),
     );
-    let mut flow = outer.connect_packet(&metadata).await.unwrap();
+    let mut flow = outbound.connect_packet(&metadata).await.unwrap();
     let mut packet = ours_bufpool::packet_buf(4);
     packet.extend_from_slice(b"ping").unwrap();
     std::future::poll_fn(|cx| flow.poll_send_ready(cx))
@@ -313,6 +296,28 @@ async fn a_packet_flow_through_a_detour_reaches_the_destination() {
 }
 
 #[tokio::test]
+async fn a_packet_flow_through_a_detour_reaches_the_destination() {
+    let target = udp_echo("127.0.0.1").await;
+    let table = DialTable::new();
+    let inner = Direct::build("inner", DialOptions::default());
+    table.set(std::collections::HashMap::from([(
+        "inner".to_string(),
+        Arc::clone(&inner) as Arc<dyn Outbound>,
+    )]));
+    inner.dialer.set_table(&table);
+    let outer = Direct::build(
+        "outer",
+        DialOptions {
+            detour: "inner".to_string(),
+            ..DialOptions::default()
+        },
+    );
+    outer.dialer.set_table(&table);
+
+    echoed(&outer, target).await;
+}
+
+#[tokio::test]
 async fn a_packet_flow_to_ipv6_binds_ipv6_even_with_only_an_ipv4_bind_address() {
     // sing-box keeps a `udpDialer4` and a `udpDialer6` and picks by destination; a flow to an
     // IPv6 destination must not be forced onto the IPv4-bound socket.
@@ -324,15 +329,5 @@ async fn a_packet_flow_to_ipv6_binds_ipv6_even_with_only_an_ipv4_bind_address() 
         ..DialOptions::default()
     };
     let outbound = Direct::build("bound", options);
-    let metadata = Metadata::new(
-        "in".into(),
-        "test",
-        Network::Udp,
-        "192.0.2.1:1000".parse().unwrap(),
-        SocketAddr::new("::1".parse().unwrap(), 9).into(),
-    );
-    let flow = outbound.connect_packet(&metadata).await;
-    // The socket is made in the destination's family; only the unknown address fails a send.
-    let flow = flow.expect("an IPv6 socket is bound for an IPv6 destination");
-    drop(flow);
+    echoed(&outbound, udp_echo("::1").await).await;
 }

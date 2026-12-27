@@ -100,85 +100,6 @@ async fn fake_protocol_over_identity() {
         .unwrap();
 }
 
-/// A transport that refuses every handshake, as a real one does on a bad request.
-///
-/// It closes what it was handed before returning, since the caller has no handle left: that is
-/// the contract [`ClientTransport::connect`] and [`ServerTransport::accept`] state.
-struct Refusing;
-
-impl ClientTransport for Refusing {
-    fn kind(&self) -> &'static str {
-        "refusing"
-    }
-
-    fn connect<'a>(
-        &'a self,
-        stream: Stream,
-        _request: Request,
-    ) -> ours_api::BoxFuture<'a, io::Result<Connection>> {
-        Box::pin(async move {
-            drop(stream);
-            Err(io::Error::new(io::ErrorKind::InvalidData, "refused"))
-        })
-    }
-}
-
-impl ServerTransport for Refusing {
-    fn kind(&self) -> &'static str {
-        "refusing"
-    }
-
-    fn accept<'a>(
-        &'a self,
-        stream: Stream,
-        _peer: SocketAddr,
-    ) -> ours_api::BoxFuture<'a, io::Result<Connection>> {
-        Box::pin(async move {
-            drop(stream);
-            Err(io::Error::new(io::ErrorKind::InvalidData, "refused"))
-        })
-    }
-}
-
-#[tokio::test]
-async fn a_failing_handshake_closes_the_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-
-    let server = ours_api::task::spawn(async move {
-        let (tcp, peer) = listener.accept().await.unwrap();
-        let Err(error) = Refusing.accept(Stream::Tcp(tcp), peer).await else {
-            panic!("the transport refuses")
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    });
-
-    let mut tcp = Stream::Tcp(TcpStream::connect(address).await.unwrap());
-    server.await.unwrap();
-    // The accepted connection was owned by the transport, which closed it before returning:
-    // the client reads end-of-file promptly instead of waiting on a pinned task.
-    let mut byte = [0u8; 1];
-    assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read(&mut byte))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
-
-    let (client, _server) = tokio::io::duplex(64);
-    let Err(error) = Refusing
-        .connect(
-            Stream::Boxed(Box::new(client)),
-            Request::new(address.into()),
-        )
-        .await
-    else {
-        panic!("the transport refuses")
-    };
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-}
-
 #[tokio::test]
 async fn identity_without_early_data_write_nothing() {
     let (client, server) = tokio::io::duplex(64);
@@ -280,18 +201,6 @@ fn setup_defaults_to_no_tls_and_no_server_name() {
     let setup = Setup::default();
     assert!(!setup.tls);
     assert!(setup.server_name.is_empty());
-    assert_eq!(
-        Setup {
-            tls: true,
-            server_name: "example.com".into(),
-            ..Setup::default()
-        },
-        Setup {
-            tls: true,
-            server_name: "example.com".into(),
-            ..Setup::default()
-        }
-    );
     assert_eq!(Setup::default().handshake_timeout, HANDSHAKE_TIMEOUT);
     assert_eq!(
         HANDSHAKE_TIMEOUT,

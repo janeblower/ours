@@ -251,7 +251,7 @@ impl State {
                 stats.copied = true;
             }
             let before = pending.len();
-            pending.retain(|id, _| id.wrapping_sub(done.info) > done.data.wrapping_sub(done.info));
+            pending.retain(|id, _| !done.covers(*id));
             stats.completed += (before - pending.len()) as u64;
         });
     }
@@ -275,6 +275,10 @@ impl Completion {
             info: word(8)?,
             data: word(12)?,
         })
+    }
+    /// Whether the kernel is done with the send `id`; the IDs wrap around.
+    fn covers(&self, id: u32) -> bool {
+        id.wrapping_sub(self.info) <= self.data.wrapping_sub(self.info)
     }
 }
 /// Reads the socket's error queue empty, handing each extended error it held to `completed`.
@@ -720,10 +724,47 @@ impl Writable {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cache, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, lock, parse_env, registry,
+        Cache, Completion, Entry, Env, Extent, Identity, MAX_IDENTITIES, cookie, lock, parse_env,
+        registry,
     };
     use std::ffi::OsStr;
     use std::sync::{Arc, Mutex, Weak, atomic::AtomicBool, atomic::AtomicU32, atomic::Ordering};
+
+    /// A notice must free the buffers of its own sends alone: one freed early is written over
+    /// while the kernel still sends it.
+    #[test]
+    fn a_completion_covers_its_range_across_the_wrap() {
+        let notice = |info: u32, data: u32| {
+            let words = [0, 0, info, data];
+            let mut bytes = words.map(u32::to_ne_bytes).concat();
+            (bytes[4], bytes[6]) = (super::ORIGIN_ZEROCOPY, super::CODE_COPIED);
+            let done = Completion::parse(&bytes).unwrap();
+            assert_eq!(
+                (done.errno, done.origin, done.code),
+                (0, super::ORIGIN_ZEROCOPY, super::CODE_COPIED)
+            );
+            assert!(Completion::parse(&bytes[..15]).is_none(), "cut short");
+            done
+        };
+        for (info, data, covered, left) in [
+            (5, 5, &[5][..], &[4, 6, 0, u32::MAX][..]),
+            (3, 7, &[3, 5, 7], &[2, 8]),
+            (
+                u32::MAX - 1,
+                1,
+                &[u32::MAX - 1, u32::MAX, 0, 1],
+                &[u32::MAX - 2, 2, 1 << 31],
+            ),
+        ] {
+            let done = notice(info, data);
+            for id in covered {
+                assert!(done.covers(*id), "{id} of {info}..={data}");
+            }
+            for id in left {
+                assert!(!done.covers(*id), "{id} of {info}..={data}");
+            }
+        }
+    }
 
     /// A full registry gives up the identities other tests rely on.
     static REGISTRY_USER: Mutex<()> = Mutex::new(());

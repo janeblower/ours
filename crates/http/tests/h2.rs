@@ -204,6 +204,19 @@ async fn h2_server_with(
     ((accepted, address), seen)
 }
 
+/// Waits until no connection to the server of `seen` is left: each one's task holds a share of it,
+/// besides the test and the listener.
+async fn connections_end(seen: &Arc<Mutex<Vec<String>>>) {
+    let ended = async {
+        while Arc::strong_count(seen) > 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), ended)
+        .await
+        .expect("a connection stays open");
+}
+
 /// A server that answers a request with GOAWAY HTTP_1_1_REQUIRED does not speak HTTP/2 for it:
 /// a client whose version is fixed refuses.
 #[tokio::test]
@@ -240,7 +253,8 @@ async fn goaway_http_1_1_required_is_a_version_refusal() {
 
 #[tokio::test]
 async fn http2_drops_a_connection_that_sits_idle() {
-    let (accepted, address) = h2_server_counting(&["h2"]).await;
+    let ((accepted, address), seen) =
+        h2_server_with(&["h2"], false, Arc::new(Mutex::new(Vec::new()))).await;
     let tls = OutboundTLSOptions {
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
@@ -266,7 +280,7 @@ async fn http2_drops_a_connection_that_sits_idle() {
         .unwrap();
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
     // Past the idle time the connection is closed; a later request opens another.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    connections_end(&seen).await;
     client
         .send(&request)
         .await
@@ -283,7 +297,8 @@ async fn http2_drops_a_connection_that_sits_idle() {
 /// repeats until the race has had its chances.
 #[tokio::test]
 async fn keep_alive_does_not_starve_the_idle_close() {
-    let (accepted, address) = h2_server_counting(&["h2"]).await;
+    let ((accepted, address), seen) =
+        h2_server_with(&["h2"], false, Arc::new(Mutex::new(Vec::new()))).await;
     let tls = OutboundTLSOptions {
         certificate: Listable(vec![text(CA)]),
         ..Default::default()
@@ -312,7 +327,7 @@ async fn keep_alive_does_not_starve_the_idle_close() {
         let used = accepted.load(std::sync::atomic::Ordering::SeqCst);
         // Past the idle time — while the keep-alive task is between pings — the idle close must
         // still fire, so the next request opens another connection.
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        connections_end(&seen).await;
         client
             .send(&request)
             .await
@@ -394,12 +409,17 @@ async fn a_silent_connection_is_replaced() {
         .unwrap();
     // Requests more often than the keep-alive period, each given up on, as a resolver does.
     for _ in 0..30 {
-        let quick = tokio::time::timeout(std::time::Duration::from_millis(50), async {
-            client.send(&request).await?.read_all().await
-        })
-        .await;
-        if let Ok(Ok(_)) = quick {
-            assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let mut exchange = std::pin::pin!(async { client.send(&request).await?.read_all().await });
+        let quick = tokio::time::timeout(std::time::Duration::from_millis(50), &mut exchange).await;
+        // The new connection may take longer than that on a busy machine.
+        if accepted.load(std::sync::atomic::Ordering::SeqCst) > 1 {
+            let answered = match quick {
+                Ok(answered) => answered,
+                Err(_) => tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+                    .await
+                    .expect("the new connection answers"),
+            };
+            answered.unwrap();
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -748,6 +768,32 @@ async fn a_plain_http_url_is_http1_even_for_a_fixed_http2_client() {
     let request = RequestHead::get(&format!("http://127.0.0.1:{}/a", address.port())).unwrap();
     let response = client(Version::Http2, true).send(&request).await.unwrap();
     assert_eq!(response.read_all().await.unwrap().body, b"http");
+}
+
+#[tokio::test]
+async fn a_response_is_read_up_to_the_limit_of_its_client() {
+    let address = h2_server(&["h2"]).await;
+    let request = RequestHead::get(&format!("https://127.0.0.1:{}/a", address.port())).unwrap();
+    for (max_body_size, taken) in [(13, true), (12, false)] {
+        let options = Options {
+            version: Version::Http2,
+            max_body_size,
+            tls: OutboundTLSOptions {
+                certificate: Listable(vec![text(CA)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let client = Client::with_dialer(options, &store(), Arc::new(Direct)).unwrap();
+        let read = client.send(&request).await.unwrap().read_all().await;
+        match taken {
+            true => assert_eq!(read.unwrap().body, b"hello over h2"),
+            false => assert_eq!(
+                read.err().unwrap().to_string(),
+                "response body exceeds the 12-byte limit"
+            ),
+        }
+    }
 }
 
 #[tokio::test]

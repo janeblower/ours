@@ -220,6 +220,23 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_file_is_read_again_and_a_missing_one_keeps_its_names() {
+        let path =
+            std::env::temp_dir().join(format!("ours-dns-hosts-changed-{}", std::process::id()));
+        std::fs::write(&path, "10.0.0.1 a.example\n").unwrap();
+        let file = File::new(path.clone());
+        let due = || lock(&file.state).checked = Instant::now().checked_sub(RECHECK);
+        assert_eq!(file.lookup("a.example."), [IpAddr::from([10, 0, 0, 1])]);
+        std::fs::write(&path, "10.0.0.2 a.example\n10.0.0.3 b.example\n").unwrap();
+        due();
+        assert_eq!(file.lookup("a.example."), [IpAddr::from([10, 0, 0, 2])]);
+        assert_eq!(file.lookup("b.example."), [IpAddr::from([10, 0, 0, 3])]);
+        std::fs::remove_file(&path).unwrap();
+        due();
+        assert_eq!(file.lookup("a.example."), [IpAddr::from([10, 0, 0, 2])]);
+    }
+
+    #[test]
     fn environment_variables_expand() {
         assert_eq!(ours_config::expand_env("/a/$OURS_DNS_NOT_SET/b"), "/a//b");
         assert_eq!(ours_config::expand_env("plain"), "plain");

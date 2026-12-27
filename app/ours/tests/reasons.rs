@@ -92,6 +92,20 @@ fn wait<T>(running: &Running, path: &str, find: impl Fn(&Value) -> Option<T>) ->
     }
 }
 
+/// The log once it has `line`: it is read from a pipe, after the dashboard may have shown what the
+/// line tells of.
+fn logged(running: &Running, line: &str) -> String {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let log = running.log.lock().unwrap().join("\n");
+        if log.contains(line) {
+            return log;
+        }
+        assert!(Instant::now() < deadline, "no `{line}` in {log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The fields `keys` of the last connection to `destination`, once it is over.
 fn over(running: &Running, destination: &str, keys: &[&str]) -> Vec<String> {
     wait(running, "connections", |answer| {
@@ -387,14 +401,8 @@ route:
     assert_eq!(text(get(provider, "members")), "[]");
     assert_eq!(text(get(provider, "tcp")), "");
     let empty = "group `provider` is empty: it refuses new connections";
-    let told = running.log.lock().unwrap();
-    assert_eq!(
-        told.iter().filter(|line| line.contains(empty)).count(),
-        1,
-        "{}",
-        told.join("\n")
-    );
-    drop(told);
+    let log = logged(&running, empty);
+    assert_eq!(log.matches(empty).count(), 1, "{log}");
 
     let metrics = running.request("GET", "metrics", "").1;
     for line in [
@@ -456,18 +464,14 @@ fn a_chosen_server_that_leaves_its_subscription_is_told_of() {
     group("s/Germany", "s/Japan");
     write(&["Germany", "Japan"]);
     group("s/Japan", "null");
-    let log = running.log.lock().unwrap().join("\n");
-    let told = |line: &str| log.matches(line).count();
-    assert_eq!(
-        told("WARN group `main`: the selected `s/Japan` is gone, `s/Germany` works"),
-        1,
-        "{log}"
-    );
-    assert_eq!(
-        told("INFO group `main`: the selected `s/Japan` is back"),
-        1,
-        "{log}"
-    );
+    let back = "INFO group `main`: the selected `s/Japan` is back";
+    let log = logged(&running, back);
+    for line in [
+        "WARN group `main`: the selected `s/Japan` is gone, `s/Germany` works",
+        back,
+    ] {
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+    }
     let _ = std::fs::remove_dir_all(&directory);
 }
 

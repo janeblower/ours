@@ -320,6 +320,44 @@ mod tests {
     }
 
     #[test]
+    fn what_the_kernel_cut_is_flagged() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        set_int(&receiver, libc::IPPROTO_IP, libc::IP_PKTINFO, 1).unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for _ in 0..2 {
+            sender
+                .send_to(b"hello", receiver.local_addr().unwrap())
+                .unwrap();
+        }
+
+        let mut data = [0; 3];
+        let mut control = Control::<{ cmsg::space(12) }>::default();
+        let message = recvmsg(&receiver, &mut data, &mut control, 0).unwrap();
+        assert_eq!((message.len, &data), (3, b"hel"));
+        assert_eq!(message.source, sender.local_addr().ok());
+        assert_eq!(
+            message.flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC),
+            libc::MSG_TRUNC
+        );
+        let read: Vec<_> = cmsg::messages(&control.0[..message.control_len]).collect();
+        let [(libc::IPPROTO_IP, libc::IP_PKTINFO, info)] = read[..] else {
+            panic!("not one IP_PKTINFO: {read:?}");
+        };
+        assert_eq!(info[8..12], [127, 0, 0, 1]);
+
+        let mut control = Control::<4>::default();
+        let message = recvmsg(&receiver, &mut [0; 8], &mut control, 0).unwrap();
+        assert_eq!((message.len, message.control_len), (5, 0));
+        assert_eq!(
+            message.flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC),
+            libc::MSG_CTRUNC
+        );
+    }
+
+    #[test]
     fn a_thread_s_clock_counts_its_work() {
         let id = current_thread();
         let before = thread_cpu_time(id).unwrap();

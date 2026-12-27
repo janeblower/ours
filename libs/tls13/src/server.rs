@@ -848,6 +848,77 @@ mod tests {
         }
     }
 
+    /// Each thing a client proves itself by, wrong alone, passes it on to the site: the caller
+    /// learns which.
+    #[test]
+    fn a_client_is_taken_only_with_every_proof() {
+        const NOW: u64 = 1_800_000_000;
+        const SHORT_ID: [u8; 8] = [1, 2, 3, 4, 0, 0, 0, 0];
+        let mut server = passing(echo_site());
+        server.server_names = HashSet::from(["www.example.com".to_string()]);
+        server.short_ids = HashSet::from([SHORT_ID]);
+        let public = *PublicKey::from(&server.private_key).as_bytes();
+        // The hello our client would send at `time`, and the key it expects the server to find.
+        let client = |name: &str, time: u64, short_id: [u8; 8], public: [u8; 32]| {
+            let mut hello = crate::hello::Hello::new(&crate::presets::CHROME, Some(name), &[]);
+            let shares = &hello.shares;
+            let share = shares.iter().find(|share| share.group == X25519).unwrap();
+            let shared = kx::x25519(share.x25519().unwrap(), &public).unwrap();
+            let auth = reality::auth_key(&shared, &hello.random);
+            hello.session_id = [0; 32];
+            let plain = reality::session_plaintext(time, short_id);
+            hello.session_id =
+                reality::seal_session_id(&auth, &hello.random, plain, &hello.encode());
+            (hello.encode(), auth)
+        };
+        let authenticate = |server: &RealityServer, message: &[u8]| {
+            server.authenticate(message, &parse_client_hello(message).ok().unwrap())
+        };
+
+        let (message, auth) = client("www.example.com", NOW, SHORT_ID, public);
+        assert_eq!(authenticate(&server, &message), Ok(auth));
+        let refused = |message: &[u8], why: &str| {
+            let error = authenticate(&server, message).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        for at in [6, 39, message.len() - 1] {
+            let mut changed = message.clone();
+            changed[at] ^= 1;
+            refused(&changed, "the session ID does not open");
+        }
+        let (other, _) = client("other.example.com", NOW, SHORT_ID, public);
+        refused(&other, "server name `other.example.com`");
+        let (other, _) = client("www.example.com", NOW, [1, 2, 3, 5, 0, 0, 0, 0], public);
+        refused(&other, "short_id 01020305 ");
+        let (other, _) = client("www.example.com", NOW, SHORT_ID, [9; 32]);
+        refused(&other, "the session ID does not open");
+        let mut hello = parse_client_hello(&message).ok().unwrap();
+        hello.tls13 = false;
+        assert!(server.authenticate(&message, &hello).is_err());
+        hello.tls13 = true;
+        hello.shares = vec![(X25519, vec![0; 32])];
+        let error = server.authenticate(&message, &hello).unwrap_err();
+        assert_eq!(error, "no X25519 key share", "a low-order point");
+
+        // A recorded hello is good only while the clocks could be this far apart.
+        server.max_time_difference = Duration::from_secs(120);
+        let now = server.clock.unix_seconds();
+        for (time, taken) in [
+            (now, true),
+            (now - 60, true),
+            (now + 60, true),
+            (now - 240, false),
+            (now + 240, false),
+        ] {
+            let (message, _) = client("www.example.com", time, SHORT_ID, public);
+            let result = authenticate(&server, &message);
+            match taken {
+                true => assert!(result.is_ok(), "{result:?} at {time}, now {now}"),
+                false => assert!(result.unwrap_err().contains("max_time_difference")),
+            }
+        }
+    }
+
     fn echo_site() -> Dial {
         Arc::new(|_, _| {
             Box::pin(async {
@@ -972,14 +1043,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn truncated_client_finished_is_refused() {
+    async fn only_the_right_client_finished_is_taken() {
         let suite = SUITES[0];
         let secret = vec![7; suite.hash.len()];
-        for message in [&[20][..], &[20, 0, 0], &[20, 0, 0, 32, 1, 2]] {
+        let key = vec![1; suite.hash.len()];
+        let right = [&[20, 0, 0, 32], &suite.hash.hmac_sign(&key, &[0; 32])[..]].concat();
+        let mut wrong = right.clone();
+        wrong[35] ^= 1;
+        for (message, taken) in [
+            (&right[..], true),
+            (&wrong, false),
+            (&[&[21], &right[1..]].concat(), false),
+            (&[20], false),
+            (&[20, 0, 0], false),
+            (&[20, 0, 0, 32, 1, 2], false),
+        ] {
             let mut record = Vec::new();
             Keys::new(suite, secret.clone()).seal(HANDSHAKE, message, &mut record);
             let mut read = Keys::new(suite, secret.clone());
-            let key = vec![1; suite.hash.len()];
             let result = client_finished(
                 &mut &record[..],
                 &mut Incoming::default(),
@@ -989,7 +1070,11 @@ mod tests {
                 &[0; 32],
             )
             .await;
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                result.map_err(|error| error.kind()),
+                taken.then_some(()).ok_or(io::ErrorKind::InvalidData),
+                "{message:02x?}"
+            );
         }
     }
 }

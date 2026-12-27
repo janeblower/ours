@@ -163,6 +163,47 @@ pub fn is_own_listener(destination: SocketAddr, port: u16, options: &SocketOptio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use socket2::SockRef;
+
+    #[tokio::test]
+    async fn a_packet_comes_with_where_it_was_going() {
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let addr: SocketAddr = bind.parse().unwrap();
+            let socket = UdpSocket::bind(addr).await.unwrap();
+            let sender = UdpSocket::bind(addr).await.unwrap();
+            let (from, to) = (sender.local_addr().unwrap(), socket.local_addr().unwrap());
+            let receive = async |buf: &mut [u8]| {
+                let received = async {
+                    loop {
+                        socket.readable().await.unwrap();
+                        match try_recv(&socket, buf) {
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                            received => return received,
+                        }
+                    }
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(10), received)
+                    .await
+                    .unwrap()
+            };
+            let mut buf = [0; 8];
+            sender.send_to(b"none", to).await.unwrap();
+            let error = receive(&mut buf).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "packet without its original destination",
+                "{bind}: a socket that does not ask for it"
+            );
+            // qemu-user, which the big-endian tests run under, does not know the option.
+            match receive_original_destination(&SockRef::from(&socket), addr) {
+                Err(error) if cfg!(target_endian = "big") => return eprintln!("skipped: {error}"),
+                set => set.unwrap(),
+            }
+            sender.send_to(b"packet", to).await.unwrap();
+            assert_eq!(receive(&mut buf).await.unwrap(), (6, from, to), "{bind}");
+            assert_eq!(&buf[..6], b"packet");
+        }
+    }
 
     #[test]
     fn own_listener_is_a_local_address_on_its_port() {

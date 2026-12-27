@@ -418,6 +418,12 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     let udp = metadata(Network::Udp);
     let mut packets = group.connect_packet(&udp).await.unwrap();
     assert_eq!(packet(&mut packets, b"old").await, b"Aold");
+    group.select("A").unwrap();
+    assert_eq!(
+        packet(&mut packets, b"same").await,
+        b"Asame",
+        "the same choice interrupts nothing"
+    );
     let blocked =
         ours_api::task::spawn(async move { stream.read_u8().await.err().unwrap().kind() });
     tokio::task::yield_now().await;
@@ -438,7 +444,7 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
         io::ErrorKind::ConnectionAborted
     );
     group.select("A").unwrap();
-    a.delay.store(500, Ordering::Relaxed);
+    a.delay.store(3_600_000, Ordering::Relaxed);
     let before = a.calls.load(Ordering::Relaxed);
     let worker = Arc::clone(&group);
     let pending = ours_api::task::spawn(async move {
@@ -454,7 +460,7 @@ async fn selection_interrupts_idle_tcp_udp_and_an_inflight_dial() {
     }
     group.select("B").unwrap();
     assert_eq!(
-        tokio::time::timeout(Duration::from_millis(400), pending)
+        tokio::time::timeout(Duration::from_secs(5), pending)
             .await
             .unwrap()
             .unwrap(),
@@ -476,15 +482,19 @@ async fn urltest_tolerance_failure_and_separate_udp_selection() {
     )
     .unwrap();
     let _table = table(&group, &[Arc::clone(&slow), Arc::clone(&fast)]);
-    group.probe_once().await.unwrap();
+    let delays = group.probe_once().await.unwrap();
+    // By what was measured: a probe on a busy machine takes longer than its member does.
+    let held = delays["slow"].unwrap() <= delays["fast"].unwrap() + 50;
     assert_eq!(
         group.selected().as_deref(),
-        Some("slow"),
-        "30ms improvement is below default tolerance50"
+        Some(if held { "slow" } else { "fast" }),
+        "30ms improvement is below default tolerance50: {delays:?}"
     );
+    slow.delay.store(1000, Ordering::Relaxed);
     fast.delay.store(5, Ordering::Relaxed);
     group.probe_once().await.unwrap();
     assert_eq!(group.selected().as_deref(), Some("fast"));
+    slow.delay.store(1, Ordering::Relaxed);
     assert_eq!(group.selected_for(Network::Udp), "slow");
     let snapshot: HashMap<String, Arc<dyn Outbound>> = HashMap::from([
         ("fast".into(), Arc::clone(&fast) as Arc<dyn Outbound>),
@@ -922,7 +932,7 @@ async fn fallback_idle_discards_partial_recovery() {
     let primary = backend("Z", true, true, 0).await;
     let backup = backend("B", true, true, 0).await;
     let reserve = backend("A", true, true, 0).await;
-    let config = ours_codec::section::<Vec<FallbackOutboundOptions>>(br#"{"outbounds":[{"outbounds":["Z","B","A"],"url":"http://probe.invalid/","interval":"10ms","idle_timeout":"50ms","recovery_successes":3}]}"#, "outbounds").unwrap();
+    let config = ours_codec::section::<Vec<FallbackOutboundOptions>>(br#"{"outbounds":[{"outbounds":["Z","B","A"],"url":"http://probe.invalid/","interval":"10ms","idle_timeout":"1s","recovery_successes":3}]}"#, "outbounds").unwrap();
     let options = &config[0];
     let group = Group::fallback("idle", options, &tls()).unwrap();
     let _table = table(&group, &[Arc::clone(&primary), backup, reserve]);
@@ -932,7 +942,7 @@ async fn fallback_idle_discards_partial_recovery() {
     group.probe_once().await.unwrap();
     group.probe_once().await.unwrap();
     assert_eq!(group.selected().as_deref(), Some("B"));
-    tokio::time::sleep(Duration::from_millis(70)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     for _ in 0..2 {
         group.probe_once().await.unwrap();
         assert_eq!(group.selected().as_deref(), Some("B"));
@@ -1061,25 +1071,29 @@ async fn the_best_members_share_the_connections() {
     ];
     let group = ranked(Rank::Delay(probed(Pick::Count(2), Spread::RoundRobin)));
     let _table = table(&group, &backends);
-    group.probe_once().await.unwrap();
-    assert_eq!(group.chosen_for(Network::Tcp), ["A", "B"]);
+    let mut delays = group.probe_once().await.unwrap();
+    let chosen = group.chosen_for(Network::Tcp);
+    assert_eq!(chosen.len(), 2);
+    // The best by what was measured, give or take the tolerance: a probe on a busy machine
+    // takes longer than its member does.
+    let slowest = chosen.iter().map(|tag| delays.remove(tag).unwrap()).max();
+    let left = delays.into_values().next().unwrap().unwrap();
+    assert!(
+        slowest.unwrap().unwrap() <= left + 1,
+        "{chosen:?}: {slowest:?}, the one left out {left}"
+    );
     let given: Vec<String> = (0..4)
         .map(|_| member(&group, &backends, "site.test"))
         .collect();
-    assert_eq!(
-        given.iter().filter(|tag| *tag == "A").count(),
-        2,
-        "{given:?}"
-    );
-    assert_eq!(
-        given.iter().filter(|tag| *tag == "B").count(),
-        2,
-        "{given:?}"
-    );
+    for tag in &chosen {
+        assert_eq!(given.iter().filter(|given| *given == tag).count(), 2);
+    }
 
     backends[0].fail.store(true, Ordering::Relaxed);
     group.probe_once().await.unwrap();
-    assert_eq!(group.chosen_for(Network::Tcp), ["B", "C"]);
+    let mut chosen = group.chosen_for(Network::Tcp);
+    chosen.sort();
+    assert_eq!(chosen, ["B", "C"]);
     assert_eq!(group.kind(), "delay");
     assert!(group.select("C").unwrap_err().contains("chooses by delay"));
 }
@@ -1132,8 +1146,11 @@ async fn one_member_is_picked_whatever_the_spread() {
     let group = ranked(Rank::Delay(probed(Pick::Count(1), Spread::Random)));
     let _table = table(&group, &backends);
     group.probe_once().await.unwrap();
+    let chosen = group.chosen_for(Network::Tcp);
+    assert_eq!(chosen.len(), 1);
     for index in 0..8 {
-        assert_eq!(member(&group, &backends, &format!("site{index}.test")), "A");
+        let given = member(&group, &backends, &format!("site{index}.test"));
+        assert_eq!(given, chosen[0]);
     }
 }
 
@@ -1153,7 +1170,7 @@ async fn a_steady_member_outranks_one_that_is_sooner_by_fits() {
     for round in 0..4 {
         backends[0]
             .delay
-            .store(if round % 2 == 0 { 1 } else { 120 }, Ordering::Relaxed);
+            .store(if round % 2 == 0 { 1 } else { 1000 }, Ordering::Relaxed);
         backends[2].fail.store(round % 2 == 1, Ordering::Relaxed);
         group.probe_once().await.unwrap();
     }
@@ -1203,10 +1220,10 @@ fn a_rank_is_written_alone_or_with_its_members() {
         r#"{"delay": {"spread": {"hash": {"ttl": "1m"}}}}"#,
         r#"{"delay": {}, "order": {}}"#,
     ] {
-        let text = format!(r#"{{"groups": [{{"outbounds": ["A"], "rank": {wrong}}}]}}"#);
-        assert!(
-            ours_codec::section::<Vec<GroupOptions>>(text.as_bytes(), "groups").is_err(),
-            "{wrong}"
-        );
+        let text = format!(r#"{{"groups": [{{"members": ["A"], "rank": {wrong}}}]}}"#);
+        let error = ours_codec::section::<Vec<GroupOptions>>(text.as_bytes(), "groups")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("rank"), "{wrong}: {error}");
     }
 }

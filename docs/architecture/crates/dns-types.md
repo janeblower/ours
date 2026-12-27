@@ -40,4 +40,5 @@ Depends on `ours-api`, `ours-config`, `ours-route-api`, `ours-codec`, `ours-json
 
 ## Tests
 
-Unit tests in `src/`.
+Unit tests in `src/`; `crates/dns-types/tests/records.rs` — the text of records of every type against
+miekg/dns (`tests/data/miekg.txt`).

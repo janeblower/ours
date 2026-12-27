@@ -116,12 +116,13 @@ fn a_heavy_movable_task_leaves_a_saturated_shard() {
             ours_api::task::spawn(spin(Arc::clone(&stop), None));
             ours_runtime::balance::spawn_movable(spin(Arc::clone(&stop), Some(seen)));
         });
-        let deadline = Instant::now()
-            + Duration::from_secs(if placement == StreamPlacement::Spread {
-                10
-            } else {
-                4
-            });
+        // The shard counts as saturated once it had a CPU nearly to itself, which on a machine
+        // busy with other tests takes a while; that nothing moves is seen in a few samples.
+        let limit = match placement {
+            StreamPlacement::Local => Duration::from_secs(4),
+            _ => Duration::from_secs(60),
+        };
+        let deadline = Instant::now() + limit;
         let mut last = String::new();
         while Instant::now() < deadline && last != "shard-1" {
             last = where_now.recv_timeout(Duration::from_secs(5)).unwrap();

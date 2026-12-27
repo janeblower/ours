@@ -7,12 +7,14 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use argon2::{Argon2, PasswordHasher};
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
 use base64::Engine;
 use ui::options::{AdminRole, AdminUser};
 
 fn user(name: &str, password: &str, role: AdminRole) -> AdminUser {
-    let hash = Argon2::default()
+    // The least cost there is: under emulation a hash of the default one takes seconds.
+    let cost = Params::new(8, 1, 1, None).unwrap();
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, cost)
         .hash_password_with_salt(password.as_bytes(), b"0123456789abcdef")
         .unwrap()
         .to_string();

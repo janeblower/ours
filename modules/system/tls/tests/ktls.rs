@@ -795,16 +795,11 @@ async fn a_utls_client_sends_the_hello_of_utls() {
             let (accepted, connected) =
                 tokio::join!(listener.accept(), TcpStream::connect(address));
             let (mut accepted, connected) = (accepted.unwrap().0, connected.unwrap());
-            // The hello is only written while the handshake future runs; the server never
-            // answers, so it ends at the deadline.
-            let connecting = async {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(500),
-                    client.connect(connected),
-                )
-                .await;
+            // The hello is only written while the handshake future runs, and nothing answers it.
+            let hello = tokio::select! {
+                hello = read_hello(&mut accepted) => hello,
+                ended = client.connect(connected) => panic!("{name}: {:?}", ended.err()),
             };
-            let ((), hello) = tokio::join!(connecting, read_hello(&mut accepted));
             let case = format!("{name}, kernel (tx, rx) = {kernel:?}");
             ours_tls13::fixtures::assert_matches_utls(&case, name, &hello, &expected);
         }
