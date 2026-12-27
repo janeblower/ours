@@ -95,7 +95,7 @@ ip route add 198.51.100.0/24 via 10.200.2.10
 ip route add default via 10.200.2.10
 (on client sh -c 'ip link set lo up && ip link set c0 up && ip addr add 10.200.1.10/24 dev c0 && ip addr add 10.200.1.11/24 dev c0 && ip route add default via 10.200.1.254')
 (on target sh -c 'ip link set lo up && ip link set t0 up && ip addr add 10.200.2.10/24 dev t0 && ip addr add 203.0.113.10/32 dev lo && ip addr add 198.51.100.10/32 dev lo && ip route add default via 10.200.2.254')
-on target sh -c "exec socat TCP4-LISTEN:8090,reuseaddr,fork SYSTEM:'echo \$SOCAT_PEERADDR' >/dev/null 2>&1" &
+on target sh -c "exec socat TCP4-LISTEN:8090,reuseaddr,fork SYSTEM:'sh $bin/peer.sh' >/dev/null 2>&1" &
 pids="$pids $!"
 on target python3 "$bin/dns.py" serve 203.0.113.10 &
 pids="$pids $!"

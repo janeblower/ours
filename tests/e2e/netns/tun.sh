@@ -97,9 +97,9 @@ ip route add default via 10.200.2.10
 ip -6 route add default via fd00:2::10
 (on client sh -c 'ip link set lo up && ip link set c0 up && ip addr add 10.200.1.10/24 dev c0 && ip -6 addr add fd00:1::10/64 dev c0 nodad && ip route add default via 10.200.1.254 && ip -6 route add default via fd00:1::254')
 (on target sh -c 'ip link set lo up && ip link set t0 up && ip addr add 10.200.2.10/24 dev t0 && ip -6 addr add fd00:2::10/64 dev t0 nodad && ip addr add 203.0.113.10/32 dev lo && ip addr add 198.51.100.10/32 dev lo && ip -6 addr add 2001:db8::10/128 dev lo && ip route add default via 10.200.2.254 && ip -6 route add default via fd00:2::254')
-on target sh -c "exec socat TCP4-LISTEN:8090,reuseaddr,fork SYSTEM:'echo \$SOCAT_PEERADDR' >/dev/null 2>&1" &
+on target sh -c "exec socat TCP4-LISTEN:8090,reuseaddr,fork SYSTEM:'sh $bin/peer.sh' >/dev/null 2>&1" &
 pids="$pids $!"
-on target sh -c "exec socat TCP6-LISTEN:8090,ipv6only=1,reuseaddr,fork SYSTEM:'echo \$SOCAT_PEERADDR' >/dev/null 2>&1" &
+on target sh -c "exec socat TCP6-LISTEN:8090,ipv6only=1,reuseaddr,fork SYSTEM:'sh $bin/peer.sh' >/dev/null 2>&1" &
 pids="$pids $!"
 cat >"$work/udp_peer.py" <<'EOF'
 import socket
@@ -124,7 +124,7 @@ pids="$pids $!"
 on target python3 "$bin/dns.py" serve 203.0.113.10 &
 pids="$pids $!"
 # The router's own service, which a connection to the loopback address reaches.
-socat TCP4-LISTEN:8091,reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR' >/dev/null 2>&1 &
+socat TCP4-LISTEN:8091,reuseaddr,fork SYSTEM:"sh $bin/peer.sh" >/dev/null 2>&1 &
 pids="$pids $!"
 
 config() {
