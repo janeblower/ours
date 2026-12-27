@@ -31,6 +31,29 @@ sing-box and Xray; the Rust crates of the workspace are internal and promise not
 - The oldest supported Rust (`rust-version`) is 1.101.0.
 - Release binaries no longer contain paths of the machine they were built on.
 
+### Fixed
+
+- HTTP/2: a stream nobody reads could keep window of the connection that it could not use, and the other
+  streams of the connection hung.
+- A rule-set updated during a reload could send live packet flows back to the replaced outbound.
+- `anytls`: a stream that ended as it was being shut could go without its FIN, and the server kept it.
+- HTTP/2: a connection could stop for good once streams nobody reads had used up its window.
+- `shadowsocks` 2022: the client took a recorded response to another request; the inbound did not follow a
+  reload that added its first user or removed the last one.
+- `xhttp` over HTTP/3 on 32-bit systems: one frame from a client could stop the server.
+- YAML with very many keys in one mapping, a subscription's too, took seconds to read.
+- `mux`: an open given up kept its place in the session; an `smux` stream cut off with its connection, or a
+  `yamux` one reset, could look complete; a panic in an `h2mux` session ended the process.
+- `vless`: a `packetaddr` request that sent no packet was waited for without a limit.
+- `mtproto`: a connection opened ahead of time could lengthen the life of a replayed hello.
+- `wireguard`: about one rewritten UDP datagram in 65,536 went out with a zero checksum, which IPv6 drops.
+- `ws`: early data too long for the path failed the connection.
+- `http` and `mixed`: `CONNECT` to a target without a port went to the `Host` header instead.
+- DNS over HTTP/3: queries went on to a connection its server was shutting down.
+- `fakeip`: a range written with host bits set gave out addresses outside it.
+- Downloads: `..` in a relative redirect is resolved.
+- Relays could stop using large buffers for good after a burst of traffic between threads.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
