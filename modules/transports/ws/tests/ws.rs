@@ -130,6 +130,29 @@ async fn early_data_at_the_split_boundary_arrives_first() {
     .await;
 }
 
+/// The path takes less than `max_early_data` allows: the rest follows in a frame.
+#[tokio::test]
+async fn early_data_too_long_for_the_path_arrives_whole() {
+    let server = Server::new(options("/a b", 8192, ""), Setup::default());
+    let client = Client::new(options("/a b", 8192, ""), Setup::default());
+    let early: Vec<u8> = (0..8192u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    let expected = early.clone();
+    exchange(
+        server,
+        client,
+        early,
+        |_| -> Side { Box::pin(async {}) },
+        |mut connection: ours_transport_api::Connection| -> Side {
+            Box::pin(async move {
+                let mut early = vec![0u8; expected.len()];
+                connection.stream.read_exact(&mut early).await.unwrap();
+                assert!(early == expected, "the early data arrived changed");
+            })
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_path_the_client_escapes_is_accepted() {
     for (max_early_data, header_name) in [(0, ""), (16, ""), (16, "X-Early")] {
@@ -298,21 +321,23 @@ async fn a_silent_peer_hits_the_handshake_deadline() {
     accepted.await.unwrap();
 }
 
-/// What came back until the peer stopped for a moment, with the `Date` value as `<date>`.
-async fn answer(stream: &mut TcpStream) -> String {
+/// What came back until the peer stopped for a moment after as much as `want`, with the `Date`
+/// value as `<date>`.
+async fn answer(stream: &mut TcpStream, want: &str) -> String {
+    // A date is 29 bytes.
+    let length = want.len() + 23 * want.matches("<date>").count();
     let mut got = Vec::new();
     let mut chunk = [0; 4096];
-    while let Ok(Ok(n)) = tokio::time::timeout(
-        std::time::Duration::from_millis(200),
-        stream.read(&mut chunk),
-    )
-    .await
-    {
-        if n == 0 {
-            got.extend_from_slice(b"<closed>");
-            break;
+    loop {
+        let wait = std::time::Duration::from_millis(if got.len() < length { 5000 } else { 200 });
+        match tokio::time::timeout(wait, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => {
+                got.extend_from_slice(b"<closed>");
+                break;
+            }
+            Ok(Ok(n)) => got.extend_from_slice(&chunk[..n]),
+            _ => break,
         }
-        got.extend_from_slice(&chunk[..n]);
     }
     let text = String::from_utf8(got).unwrap();
     let mut parts = text.split("Date: ");
@@ -363,7 +388,7 @@ async fn refusals_answer_as_sing_box_does() {
     for (request, want) in cases {
         let mut tcp = TcpStream::connect(address).await.unwrap();
         tcp.write_all(request.as_bytes()).await.unwrap();
-        assert_eq!(answer(&mut tcp).await, want, "{request:?}");
+        assert_eq!(answer(&mut tcp, &want).await, want, "{request:?}");
     }
 }
 

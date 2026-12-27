@@ -1,7 +1,7 @@
 use std::{pin::Pin, task::Context};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ws_split_ping_retains_header() {
     let (io, mut peer) = tokio::io::duplex(1024);
     let mut ws = ours_mod_transport_ws::Conn::new(
@@ -27,7 +27,7 @@ async fn ws_split_ping_retains_header() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ws_pong_does_not_interrupt_data_frame() {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let (io, mut peer) = tokio::io::duplex(3);
@@ -65,7 +65,7 @@ async fn ws_pong_does_not_interrupt_data_frame() {
     ws.flush().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn control_ws_whole_ping_and_binary_work() {
     let (io, mut peer) = tokio::io::duplex(1024);
     let mut ws = ours_mod_transport_ws::Conn::new(
