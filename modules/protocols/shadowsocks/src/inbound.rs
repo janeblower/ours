@@ -67,7 +67,6 @@ pub struct ShadowsocksInbound {
     method: Arc<Method>,
     users: Arc<ArcSwap<Vec<Arc<User>>>>,
     access: InboundAccess,
-    multi: bool,
     tcp: bool,
     udp: bool,
     udp_timeout: Duration,
@@ -89,6 +88,12 @@ fn users_of(
     access: &InboundAccess,
 ) -> Result<Vec<Arc<User>>, String> {
     if options.users.is_empty() {
+        // A single-key 2022 server takes one PSK; the colon form names a user and only a
+        // multi-user server can open it, as sing-box's single-key service refuses the second
+        // base64 part.
+        if method.is_2022() && options.password.contains(':') {
+            return Err("password: a multi-user password needs users".to_string());
+        }
         return Ok(Vec::new());
     }
     if method.method_2022().is_none() {
@@ -142,21 +147,12 @@ pub fn build(
     if !options.destinations.is_empty() {
         return Err("destinations: relay is not implemented yet".to_string());
     }
-    // A single-key 2022 server takes one PSK; the colon form names a user and only a multi-user
-    // server can open it, as sing-box's single-key service refuses the second base64 part.
-    if options.users.is_empty()
-        && options.method.starts_with("2022-")
-        && options.password.contains(':')
-    {
-        return Err("password: a multi-user password needs users".to_string());
-    }
     let method = Arc::new(
         Method::parse(&options.method, &options.password)?
             .with_clock(ours_config::options::clock(services)),
     );
     let access = InboundAccess::new(tag, services);
     let users = users_of(options, &method, &access)?;
-    let multi = !users.is_empty();
     let injected = Sessions::new(UDP_SESSION_TIMEOUT, method.udp_block(method.client_psk()));
     let address = listen.address()?;
     let udp_timeout = listen.udp_timeout();
@@ -169,7 +165,6 @@ pub fn build(
         method,
         users: Arc::new(ArcSwap::from_pointee(users)),
         access,
-        multi,
         tcp: options.network.supports("tcp"),
         udp: options.network.supports("udp"),
         udp_timeout: udp_timeout.map_or(UDP_TIMEOUT, Duration::from_nanos),
@@ -304,7 +299,6 @@ impl ShadowsocksInbound {
             tag: Arc::clone(&self.tag),
             method: Arc::clone(&self.method),
             users: Arc::clone(&self.users),
-            multi: self.multi,
             replay: Arc::clone(&self.replay),
             udp_timeout: self.udp_timeout,
             #[cfg(feature = "mux")]
@@ -318,8 +312,8 @@ impl ShadowsocksInbound {
 struct Shared {
     tag: Arc<str>,
     method: Arc<Method>,
+    /// None is a single-key server; a reload may give it users or take the last one away.
     users: Arc<ArcSwap<Vec<Arc<User>>>>,
-    multi: bool,
     replay: Arc<ReplayFilter>,
     udp_timeout: Duration,
     #[cfg(feature = "mux")]
@@ -350,7 +344,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
 async fn serve(mut stream: Stream, source: SocketAddr, shared: &Shared) -> io::Result<()> {
     let users = shared.users.load();
     let read = listen::handshake(async {
-        if shared.multi {
+        if !users.is_empty() {
             read_request_multi(&mut stream, &shared.method, &shared.replay, &users)
                 .await
                 .map(|(request, index)| (request, Some(Arc::clone(&users[index]))))
@@ -502,16 +496,17 @@ fn push<T: ReplySender + 'static>(
     out: impl FnOnce() -> T,
 ) -> io::Result<()> {
     // The identity header names which user the packet belongs to.
-    let user = match shared.multi {
-        true => Some(identify(shared, datagram)?),
-        false => None,
+    let users = shared.users.load();
+    let user = match users.is_empty() {
+        true => None,
+        false => Some(identify(shared, &users, datagram)?),
     };
     let psk = match &user {
         Some(user) => user.identity.psk.as_slice(),
         None => shared.method.client_psk(),
     };
     // A packet that does not open, or repeats an id, is dropped as sing-box drops it.
-    let opened = if shared.multi {
+    let opened = if user.is_some() {
         Opened::multi(&shared.method, psk, 1, datagram, sessions)
     } else {
         Opened::client(&shared.method, psk, datagram, sessions)
@@ -552,8 +547,7 @@ fn push<T: ReplySender + 'static>(
 }
 
 /// The user a multi-user datagram belongs to, by the hash its identity header hides.
-fn identify(shared: &Shared, datagram: &[u8]) -> io::Result<Arc<User>> {
-    let users = shared.users.load();
+fn identify(shared: &Shared, users: &[Arc<User>], datagram: &[u8]) -> io::Result<Arc<User>> {
     if shared.method.method_2022().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -709,6 +703,81 @@ mod tests {
         let (_, metadata, _) = served.routed_packet().await;
         assert_eq!(metadata.user(), Some("alice"));
         assert!(metadata.learned().access.is_some());
+    }
+
+    /// A reload may give a running single-key server its first user or take the last one away:
+    /// with users the server's own key opens nothing, without them it is the only one that does.
+    #[tokio::test]
+    async fn a_reload_turns_users_on_and_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const SERVER: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
+        const USER: &str = "AQEBAQEBAQEBAQEBAQEBAQ==";
+        let blocks = |users: &str| {
+            let options = parsed(&format!(
+                r#"{{"inbounds": [{{"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
+                    "password": "{SERVER}", "users": [{users}]}}]}}"#
+            ));
+            ours_api::config::Blocks::of("shadowsocks", ours_api::config::Decoded::new(options))
+        };
+        let single = blocks("");
+        let multi = blocks(&format!(r#"{{"name": "alice", "password": "{USER}"}}"#));
+        let inbound = build(
+            "ss",
+            single.protocol().unwrap(),
+            &single,
+            &ours_api::Services::new(),
+        )
+        .unwrap();
+        let mut served = ours_testkit::serve(Arc::clone(&inbound));
+        let method = |keys: &str| Method::parse("2022-blake3-aes-128-gcm", keys).unwrap();
+        let (server, alice) = (method(SERVER), method(&format!("{SERVER}:{USER}")));
+        let to = Destination::Domain("example.test".into(), 443);
+        let source = "192.0.2.1:1234".parse().unwrap();
+        let mut session = 0;
+        for (config, good, bad, user) in [
+            (&single, &server, &alice, None),
+            (&multi, &alice, &server, Some("alice")),
+            (&single, &server, &alice, None),
+        ] {
+            inbound.validate_hot(config).unwrap();
+            inbound.hot_changed(config);
+
+            let client = served.send_packets(source).unwrap();
+            for (method, payload) in [(bad, b"bad!"), (good, b"good")] {
+                session += 1;
+                let psk = method.client_psk();
+                let sealed =
+                    crate::udp::seal_client(method, psk, session, 1, &to, payload).unwrap();
+                client.send(&sealed, to.clone());
+            }
+            let (mut conn, metadata, _) = served.routed_packet().await;
+            let (packet, _) = std::future::poll_fn(|cx| conn.poll_recv(cx)).await.unwrap();
+            assert_eq!((metadata.user(), &packet[..]), (user, &b"good"[..]));
+
+            for (method, routed) in [(bad, false), (good, true)] {
+                let stream = Stream::Boxed(Box::new(served.connect(source).unwrap()));
+                let mut client = crate::Stream::client(stream, method.clone(), &to).unwrap();
+                client.write_all(b"hello").await.unwrap();
+                client.flush().await.unwrap();
+                if routed {
+                    let (_, metadata) = served.routed_stream().await;
+                    assert_eq!(metadata.user(), user);
+                } else {
+                    let mut end = [0; 1];
+                    let ended =
+                        tokio::time::timeout(Duration::from_secs(5), client.read(&mut end)).await;
+                    assert!(matches!(ended, Ok(Err(_))), "not refused: {ended:?}");
+                }
+            }
+        }
+        let two_keys = parsed(&format!(
+            r#"{{"inbounds": [{{"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
+                "password": "{SERVER}:{USER}"}}]}}"#
+        ));
+        let two_keys =
+            ours_api::config::Blocks::of("shadowsocks", ours_api::config::Decoded::new(two_keys));
+        assert!(inbound.validate_hot(&two_keys).is_err());
     }
 
     #[test]

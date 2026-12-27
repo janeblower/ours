@@ -44,6 +44,7 @@ Shadowsocks: legacy AEAD и методы 2022 из sing-box 1.14.4, inbound и o
   эхом соли клиента; реализует `Splice`.
 - `src/udp.rs` — датаграммы: legacy — свежая соль на пакет; 2022 — ключ сессии, заголовок,
   временная метка, паддинг; AES-формы прячут первые 16 байт блочным шифром.
+- `src/window.rs` — окно номеров пакетов сессии 2022, на 8128 назад; [доказано в Lean](../testing/lean.md), поэтому только `std`.
 - `src/replay.rs` — защита от повтора солей 2022 (окно 60 с, как у sing-box).
 - `src/request.rs` — формы запроса; адрес — `ours_api::Destination` в варианте `SHADOWSOCKS`
   из `ours-wire`, тексты его ошибок — в `src/stream.rs` (`address_error`).

@@ -87,27 +87,18 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_salt_is_forgotten() {
+    fn cleaning_forgets_only_expired_salts() {
         let filter = ReplayFilter::new();
-        assert!(filter.check(b"salt"));
-        // Age it past the window without waiting: the filter reads its own clock, so the entry is
-        // stamped by hand and the next check cleans it.
-        {
-            let mut seen = lock(&filter.seen);
-            seen.insert(
-                b"salt".to_vec(),
-                Instant::now() - REPLAY_WINDOW - Duration::from_secs(1),
-            );
-        }
-        {
-            let mut last_clean = lock(&filter.last_clean);
-            *last_clean = Instant::now() - REPLAY_WINDOW - Duration::from_secs(1);
-        }
-        assert!(
-            filter.check(b"fresh"),
-            "the cleaning call still accepts its own salt"
-        );
+        // Aged by hand: the filter reads its own clock.
+        let past = Instant::now() - REPLAY_WINDOW;
+        lock(&filter.seen).extend([
+            (b"expired".to_vec(), past - Duration::from_secs(1)),
+            (b"kept".to_vec(), past + Duration::from_secs(30)),
+        ]);
+        *lock(&filter.last_clean) = past - Duration::from_secs(1);
+        assert!(!filter.check(b"kept"), "a salt in the window is a replay");
         assert_eq!(filter.len(), 1);
+        assert!(filter.check(b"expired"));
     }
 
     #[test]
