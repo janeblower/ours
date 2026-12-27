@@ -281,8 +281,10 @@ enum Reply {
     NotFound,
     /// A body one byte past the largest DNS message.
     Oversized,
-    /// The answer, then GOAWAY and a close with H3_NO_ERROR.
+    /// The answer, then GOAWAY; the connection stays open and takes no request.
     GoAway,
+    /// The answer to the first request; the next one is met with a close with H3_NO_ERROR.
+    NoError,
     /// The answer, then a graceful close of the connection, as AdGuard's dnsproxy does.
     Close,
 }
@@ -351,7 +353,13 @@ fn doh3_server(reply: Reply) -> (SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Seen>>)
                         });
                     }
                 });
+                let mut answered = false;
                 while let Ok((mut send, mut receive)) = connection.accept_bi().await {
+                    if answered && reply == Reply::NoError {
+                        connection.close(0x100u32.into(), b"");
+                        break;
+                    }
+                    answered = true;
                     let request = frames(&receive.read_to_end(1 << 20).await.unwrap());
                     seen.lock().unwrap().requests.push(request.clone());
                     let (_, body) = request
@@ -378,8 +386,7 @@ fn doh3_server(reply: Reply) -> (SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Seen>>)
                             // No request past the first is taken: the next would be stream 4.
                             let goaway = h3::frame(0x7, &[4]);
                             control.write_all(&goaway).await.unwrap();
-                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                            connection.close(0x100u32.into(), b"");
+                            let _ = control.stopped().await;
                             break;
                         }
                         Reply::Close => {
@@ -443,10 +450,18 @@ async fn doh3_opens_one_control_stream_without_grease() {
     for id in [1, 2] {
         ask(&dns, id).await.unwrap();
     }
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let seen = seen.lock().unwrap();
     let mut control = vec![0x00];
     control.extend(h3::frame(0x4, &[0x06, 0x80, 0xa0, 0x00, 0x00]));
+    let arrived = async {
+        while seen.lock().unwrap().uni.first() != Some(&control) {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    let arrived = tokio::time::timeout(std::time::Duration::from_secs(5), arrived).await;
+    assert!(arrived.is_ok(), "{:?}", seen.lock().unwrap().uni);
+    // Any other stream would come by now.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let seen = seen.lock().unwrap();
     assert_eq!(seen.uni, [control]);
     assert_eq!(h3::CLIENT_SETTINGS, [0x06, 0x80, 0xa0, 0x00, 0x00]);
     assert_eq!(seen.requests.len(), 2);
@@ -465,7 +480,7 @@ async fn doh3_error(reply: Reply) -> String {
 #[tokio::test]
 async fn doh3_refuses_a_response_without_a_body() {
     let error = doh3_error(Reply::HeadersOnly).await;
-    assert!(!error.is_empty());
+    assert!(error.contains("overflow unpacking"), "{error}");
 }
 
 #[tokio::test]
@@ -484,13 +499,33 @@ async fn doh3_refuses_a_body_over_the_largest_message() {
 }
 
 #[tokio::test]
-async fn doh3_takes_a_new_connection_after_goaway() {
+async fn doh3_takes_a_new_connection_after_the_server_shuts_down() {
     let (address, connections, _) = doh3_server(Reply::GoAway);
     let dns = build(&doh3_config(address));
     ask(&dns, 1).await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let response = ask(&dns, 2).await.unwrap();
-    assert_eq!(response.id, 2);
+    // A query sent before GOAWAY is read gets no answer, as RFC 9114 lets the server leave it.
+    let within = std::time::Duration::from_millis(100);
+    let second = async {
+        loop {
+            if let Ok(response) = tokio::time::timeout(within, ask(&dns, 2)).await {
+                return response;
+            }
+        }
+    };
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), second)
+        .await
+        .expect("queries still go to the connection that is shut down");
+    assert_eq!(response.unwrap().id, 2);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn doh3_asks_again_after_a_close_without_an_error() {
+    let (address, connections, _) = doh3_server(Reply::NoError);
+    let dns = build(&doh3_config(address));
+    for id in [1, 2] {
+        assert_eq!(ask(&dns, id).await.unwrap().id, id);
+    }
     assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
 

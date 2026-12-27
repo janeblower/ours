@@ -5,12 +5,14 @@
 use std::io;
 
 use quinn::{Connection, RecvStream, SendStream};
+use tokio::io::AsyncReadExt;
 
 use crate::varint;
 
 pub const FRAME_DATA: u64 = 0x0;
 pub const FRAME_HEADERS: u64 = 0x1;
 const FRAME_SETTINGS: u64 = 0x4;
+const FRAME_GOAWAY: u64 = 0x7;
 const STREAM_CONTROL: u64 = 0x0;
 /// The largest header block a peer may send.
 pub const MAX_BLOCK: u64 = 64 * 1024;
@@ -332,6 +334,34 @@ pub async fn read_headers(stream: &mut RecvStream, mut kind: Option<u64>) -> io:
         if this == FRAME_HEADERS {
             return decode(&payload);
         }
+    }
+}
+
+/// [`drain_uni`] for a client that keeps the connection for further requests: `going` is called once
+/// the server says with GOAWAY that it takes no more of them.
+pub async fn watch_uni(connection: Connection, going: impl Fn() + Clone + Send + 'static) {
+    while let Ok(mut stream) = connection.accept_uni().await {
+        let going = going.clone();
+        tokio::spawn(async move {
+            if let Ok(STREAM_CONTROL) = varint::read(&mut stream).await {
+                while let (Ok(kind), Ok(length)) = (
+                    varint::read(&mut stream).await,
+                    varint::read(&mut stream).await,
+                ) {
+                    if kind == FRAME_GOAWAY {
+                        going();
+                    }
+                    let mut payload = (&mut stream).take(length);
+                    if tokio::io::copy(&mut payload, &mut tokio::io::sink())
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        });
     }
 }
 
