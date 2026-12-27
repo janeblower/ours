@@ -181,6 +181,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Unoptimized, a password hash takes seconds under emulation, and tests of the sign-in time out.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
