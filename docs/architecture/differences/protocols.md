@@ -70,6 +70,13 @@ proxy by it. An intentional difference: the code is `crates/proto/src/decoy.rs`,
 | Bytes that are not TLS, sent to a TLS inbound | **different**: the connection is closed at the handshake, behind a transport (`ws`, `grpc`, `http`, `httpupgrade`) too; sing-box with a transport keeps it open without answering. Neither answers | `modules/system/tls/src/server.rs`; `tests/e2e/scenarios/trojan/check.sh` (ours only) | — |
 | Without TLS (`vless`, `anytls` over bare TCP) | **different**: the same HTTP answer and FIN; sing-box sends RST | `decoy.rs` | — |
 
+## The request a Shadowsocks 2022 response answers
+
+A 2022 response names the request it answers by its salt. sing-shadowsocks refuses it only when that
+salt is greater than the one sent (`bytes.Compare(...) > 0`), so a recorded response to another request
+may pass; ours takes only the salt it sent, as SIP022 says
+(`modules/protocols/shadowsocks/src/stream.rs`). A correct server answers both alike.
+
 ## A Shadowsocks request that does not open
 
 sing-shadowsocks reads the 2022 request header with a single `Read`: a valid request split across
