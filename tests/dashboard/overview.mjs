@@ -22,7 +22,9 @@ await check('and its delays are shown', '(t=>t.length===2&&t.every(x=>/\\d мс/
 
 await evaluate('tab("connections")');
 // Not just the first open one: another connection may end before its button is there.
-const live = await evaluate('state.connections.find(c=>c.inbound==="local"&&!c.closed).id');
+const open = 'state.connections.find(c=>c.inbound==="local"&&!c.closed)';
+await until(open);
+const live = await evaluate(`${open}.id`);
 await click(`[data-detail="${live}"]`);
 await click('[data-close]');
 await check('a connection is closed', says('#toast', 'Соединение закрыто'));
