@@ -130,9 +130,14 @@ async fn tcp_gets_through_and_the_session_is_used_again() {
     for size in [5, 3_000_000, 70_000, 1] {
         let mut stream = pair.connect(target).await;
         round_trip(&mut stream, size).await;
-        drop(stream);
-        // No signal tells the test when the session is back in the pool.
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The session is back in the pool before the stream it carried reads its end.
+        stream.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+            .await
+            .expect("the connection did not end")
+            .unwrap();
+        assert!(rest.is_empty());
     }
     assert_eq!(
         pair.sessions.load(Ordering::Relaxed),
@@ -159,7 +164,7 @@ async fn a_half_closed_connection_carries_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_server_scheme_replaces_the_clients() {
+async fn padding_by_a_server_scheme_gets_through() {
     let target = echo_server().await;
     let pair = pair(
         "password",

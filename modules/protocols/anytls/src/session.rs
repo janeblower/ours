@@ -802,18 +802,22 @@ impl AsyncWrite for Stream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let released = self.half.released.load(Ordering::Acquire);
         if self.half.shut.swap(true, Ordering::AcqRel) {
             return Poll::Ready(Ok(()));
+        }
+        // From here on whoever releases the stream takes the peer for told. Modelled in
+        // formal/tla/HalfClose.tla.
+        if !released && !self.session.is_closed() {
+            self.session.enqueue(frame(FIN, self.half.id, &[]));
         }
         let ended = lock(&self.half.received).end.is_some();
         if self.session.peer_halves.load(Ordering::Acquire) == HALVES_NOT_KEPT {
             // The peer ends both ways at this FIN: so does this side, as the reference does.
             finish(&self.half, End::Finished);
-            self.session.release(&self.half, true);
+            self.session.release(&self.half, false);
         } else if ended {
-            self.session.release(&self.half, true);
-        } else if !self.half.released.load(Ordering::Acquire) && !self.session.is_closed() {
-            self.session.enqueue(frame(FIN, self.half.id, &[]));
+            self.session.release(&self.half, false);
         }
         Poll::Ready(Ok(()))
     }
@@ -1010,6 +1014,32 @@ mod tests {
         assert_eq!(&last[..], &frame(FIN, MAX_STREAMS as u32 + 1, &[])[..]);
     }
 
+    /// A client whose scheme is not the server's is sent the server's and pads by it.
+    #[tokio::test]
+    async fn a_client_takes_the_scheme_of_its_server() {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let scheme = |text: &[u8]| Arc::new(ArcSwap::from_pointee(Padding::new(text).unwrap()));
+        let (ours, theirs) = (scheme(b"stop=1"), scheme(b"stop=3\n1=50-60"));
+        let _server = Session::server(Box::new(far), Arc::clone(&theirs), |mut stream| {
+            ours_api::task::spawn(async move { stream.write_all(b"hello").await });
+        });
+        let client = Session::client(Box::new(near), Arc::clone(&ours), Hooks::default());
+        let mut stream = client.open(b"first", "test").unwrap();
+        stream.read_exact(&mut [0; 5]).await.unwrap();
+        assert_eq!(ours.load().raw, theirs.load().raw);
+    }
+
+    /// A stream before the settings gets an alert, and nothing after it is read.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_sends_no_settings_is_refused() {
+        let frames = [frame(SYN, 1, &[]), settings(), frame(SYN, 2, &[])].concat();
+        let (shared, accepted) = read_unanswered(frames).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 0);
+        let queue = lock(&shared.queue);
+        assert_eq!(queue.packets.len(), 1);
+        assert_eq!(queue.packets[0][0], ALERT);
+    }
+
     /// A server's scheme may name a record larger than a WASTE frame's length holds: written as
     /// the scheme asks, its length wraps and the stream falls out of step (a size large enough
     /// takes down the process allocating it instead). Every frame must cover what follows it.
@@ -1059,7 +1089,7 @@ mod tests {
     }
 
     /// A panic in the session of a server is the connection's, and closes the session.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_panic_reading_a_server_session_closes_it_alone() {
         let isolated = Arc::new(Mutex::new(None));
         let (writer, _peer) = tokio::io::duplex(64);
@@ -1104,7 +1134,7 @@ mod tests {
 
     /// The reference's server sends no FIN after the client's: a shut stream ends once the
     /// server's settings show it keeps no halves, not at the relay's half-close timeout.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_shut_stream_ends_with_a_server_that_keeps_no_halves() {
         let (near, mut far) = tokio::io::duplex(1 << 20);
         let padding = Arc::new(ArcSwap::from_pointee(Padding::default_scheme()));
@@ -1175,5 +1205,36 @@ mod tests {
             .unwrap();
         assert!(got.is_empty(), "{got:?}");
         assert!(!session.is_closed());
+    }
+
+    /// The peer's end of a stream, handled while this side shuts it, takes the peer for told:
+    /// the FIN goes out all the same, or the peer would keep the stream.
+    #[test]
+    fn a_stream_released_as_it_is_shut_still_sends_its_fin() {
+        let shared = shared(true);
+        let half = Half::new(1);
+        lock(&shared.streams).insert(1, Arc::clone(&half));
+        let mut stream = Stream {
+            half: Arc::clone(&half),
+            session: Arc::clone(&shared),
+            current: Bytes::new(),
+        };
+        // Holds the shutdown up between its first step and its last.
+        let received = lock(&half.received);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(Pin::new(&mut stream).poll_shutdown(&mut cx).is_ready());
+            });
+            while !half.shut.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            shared.release(&half, false);
+            drop(received);
+        });
+        drop(stream);
+        let queue = lock(&shared.queue);
+        assert_eq!(queue.packets.len(), 1);
+        assert_eq!(&queue.packets[0][..], &frame(FIN, 1, &[])[..]);
     }
 }
