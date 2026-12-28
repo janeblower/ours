@@ -8,13 +8,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const ASSETS: [&str; 4] = ["index.html", "app.js", "style.css", "favicon.svg"];
-const SOURCES: [&str; 6] = [
+const SOURCES: [&str; 7] = [
     "src",
     "public",
     "index.html",
     "package.json",
     "bun.lock",
-    "vite.config.js",
+    "vite.config.ts",
+    "tsconfig.json",
 ];
 
 fn main() {

@@ -66,9 +66,10 @@ served.
   repeated headers, `Transfer-Encoding` — refused; head ≤ 16 KiB, body ≤ 2 MiB; methods
   `GET`/`POST`; no more than 32 connections (an extra one gets `503` and is closed), a 15 s timeout.
 - Static files (`/`, `/app.js`, `/style.css`, `/favicon.svg`) are embedded gzipped by `build.rs`,
-  which builds them from `app/ui/web/` (SolidJS 2, Vite) with Bun whenever cargo sees a change
+  which builds them from `app/ui/web/` (TypeScript, SolidJS 2, Vite) with Bun whenever cargo sees a change
   there; the result stays in cargo's build directory. `bun run dev` serves the page with
-  `/api` sent to `OURS_ADMIN` (by default `http://127.0.0.1:9090`).
+  `/api` sent to `OURS_ADMIN` (by default `http://127.0.0.1:9090`); `bun --bun run check` checks the types (tsrs), the rules of oxlint and
+  the format (oxfmt). The types of the API's answers are in `web/src/types.ts`.
 - An answer longer than 1 KiB is compressed (gzip, level 1) for a client that sent
   `Accept-Encoding` with gzip; from 32 KiB on in `spawn_blocking`, off the signal loop's thread.
 - Accepted requests go to a queue of 16 (`Requests`); overflow — `503`.
