@@ -107,10 +107,10 @@ test('every text of the page is translated, and every translation used', () => {
   };
   for (const file of fs.readdirSync(src, { recursive: true }).filter(f => /\.jsx?$/.test(f) && !f.startsWith('i18n'))) {
     const code = fs.readFileSync(new URL(file, src), 'utf8').replace(/^\s*(\/\/|\/?\*).*$|\/\*.*?\*\/|\s\/\/ .*$/gm, '');
-    const outside = code.replace(/\bT\('((?:[^'\\]|\\.)*)'\)/g, (_, text) => { texts.add(text.replaceAll("\\'", "'")); return 'T()'; });
+    const outside = code.replace(/\bT\(\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1,?\s*\)/g, (_, quote, text) => { texts.add(text.replaceAll('\\' + quote, quote)); return 'T()'; });
     for (const m of code.matchAll(/\bT`/g)) texts.add(template(code, m.index + 1).key);
     // A line that asks for the language itself needs no T.
-    left.push(...outside.replace(/\bT`(?:[^`$]|\$(?!\{)|\$\{(?:[^{}`]|\{[^{}]*\}|`[^`]*`)*\})*`/g, '').split('\n').filter(l => /[а-яё]/i.test(l) && !l.includes("LANG === 'ru'")).map(l => `${file}: ${l.trim().slice(0, 100)}`));
+    left.push(...outside.replace(/\bT`(?:[^`$]|\$(?!\{)|\$\{(?:[^{}`]|\{[^{}]*\}|`[^`]*`)*\})*`/g, '').split('\n').filter(l => /[а-яё]/i.test(l) && !l.includes('LANG === "ru"')).map(l => `${file}: ${l.trim().slice(0, 100)}`));
   }
   assert.ok(texts.size > 1000, `only ${texts.size} texts were found`);
   assert.deepEqual([...texts].filter(t => /[а-яё]/i.test(t) && !Object.hasOwn(EN, t)), [], 'no English');

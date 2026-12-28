@@ -2,7 +2,6 @@
   "name": "ours-dashboard",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.5.0",
   "scripts": {
     "dev": "bun --bun vite",
     "build": "bun install --frozen-lockfile && bun --bun vite build --bypass-lock"
@@ -14,5 +13,6 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",
     "vite": "8.4.5"
-  }
+  },
+  "packageManager": "bun@1.5.0"
 }
