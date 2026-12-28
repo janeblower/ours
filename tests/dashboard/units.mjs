@@ -9,13 +9,13 @@ const lang = process.argv[2] || 'ru';
 globalThis.window = { localStorage: { getItem: () => lang } };
 globalThis.document = { documentElement: {} };
 const src = new URL('../../app/ui/web/src/', import.meta.url), part = name => import(new URL(name, src));
-const { bytes, duration, isAddress, target, tokenOf, visible } = await part('util.js');
-const { EN, counted } = await part('i18n.js');
-const { prefs } = await part('persist.js');
-const { diff, parts, undone } = await part('diff.js');
-const { indentAt, pathKeys, sections, shift } = await part('yaml-edit.js');
-const { ink, inked } = await part('yaml-ink.js');
-const { readVless } = await part('vless-link.js');
+const { bytes, duration, isAddress, target, tokenOf, visible } = await part('util.ts');
+const { EN, counted } = await part('i18n.ts');
+const { prefs } = await part('persist.ts');
+const { diff, parts, undone } = await part('diff.ts');
+const { indentAt, pathKeys, sections, shift } = await part('yaml-edit.ts');
+const { ink, inked } = await part('yaml-ink.ts');
+const { readVless } = await part('vless-link.ts');
 
 test('a token is found in whatever was pasted', () => {
   for (const text of ['abc123', ' abc\n123 ', '#token=abc123', 'Dashboard: http://127.0.0.1:9090/#token=abc123 (keep it)', 'http://127.0.0.1:9090/#token=abc123&x=1'])
@@ -105,7 +105,7 @@ test('every text of the page is translated, and every translation used', () => {
     }
     return { key, end: i };
   };
-  for (const file of fs.readdirSync(src, { recursive: true }).filter(f => /\.jsx?$/.test(f) && !f.startsWith('i18n'))) {
+  for (const file of fs.readdirSync(src, { recursive: true }).filter(f => /\.tsx?$/.test(f) && !f.startsWith('i18n'))) {
     const code = fs.readFileSync(new URL(file, src), 'utf8').replace(/^\s*(\/\/|\/?\*).*$|\/\*.*?\*\/|\s\/\/ .*$/gm, '');
     const outside = code.replace(/\bT\(\s*(["'])((?:(?!\1)[^\\]|\\.)*)\1,?\s*\)/g, (_, quote, text) => { texts.add(text.replaceAll('\\' + quote, quote)); return 'T()'; });
     for (const m of code.matchAll(/\bT`/g)) texts.add(template(code, m.index + 1).key);

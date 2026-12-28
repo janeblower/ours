@@ -35,7 +35,13 @@ python3 tests/layers.py
 python3 tests/tracked.py
 ```
 
-The dashboard in `app/ui/web` is built by cargo itself, with [Bun](https://bun.sh).
+The dashboard in `app/ui/web` is built by cargo itself, with [Bun](https://bun.sh). It is written in
+TypeScript; after a change there, run in that directory:
+
+```sh
+bun --bun run check     # the types (tsrs), oxlint and the format (oxfmt)
+bun --bun run format    # rewrites the files in that format
+```
 
 CI also checks dependencies (`cargo deny`), the musl, aarch64 and PowerPC builds, replays the fuzz
 targets and runs the netns scenarios; the full list is in

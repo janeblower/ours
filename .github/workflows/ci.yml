@@ -117,6 +117,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' && env.CODE == 'true' }}
       - if: env.CODE == 'true' || env.DOCS == 'true' || env.DASHBOARD == 'true'
         uses: ./.github/actions/bun
+      - if: env.DASHBOARD == 'true'
+        run: bun --bun run check
+        working-directory: app/ui/web
       # kTLS tests skip themselves without the `tls` module; with it they run.
       - if: env.CODE == 'true'
         run: sudo modprobe tls

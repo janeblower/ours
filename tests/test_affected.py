@@ -28,7 +28,7 @@ class Affected(unittest.TestCase):
                      "Cargo.lock", "tests/run.py", "tests/e2e/Dockerfile", "tests/affected.py",
                      ".github/workflows/ci.yml", "modules/system/tls/tests/data/ca.pem",
                      "build.toml", "dist/install.sh", "docs.rs"]:
-            self.assertEqual(affected(["docs/a.md", "app/ui/web/src/store.js", path]), EVERYTHING, path)
+            self.assertEqual(affected(["docs/a.md", "app/ui/web/src/store.ts", path]), EVERYTHING, path)
 
     def test_code_that_cannot_reach_the_scenarios_skips_them(self):
         for path in ["deny.toml", "libs/wire/fuzz/seeds/addr/1", "tests/test_size.py",
