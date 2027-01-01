@@ -156,7 +156,7 @@ jobs:
       - if: env.CODE == 'true'
         run: python3 tests/run.py -- cargo clippy --workspace --all-targets -- -D warnings
       - if: env.CODE == 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-hack
       - if: env.CODE == 'true'
@@ -240,7 +240,7 @@ jobs:
         with:
           shared-key: musl
           save-if: false
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-bloat@0.12.1
       # Sizes repeat with the pinned toolchain; tests/size.toml holds the ones to compare with.
@@ -276,7 +276,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: ./.github/actions/bun
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-hack
       - run: python3 tests/run.py -- python3 tests/features.py
@@ -424,7 +424,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # A prebuilt binary: the cargo-deny action pulls a container image on every run.
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deny
       - run: cargo deny check licenses bans sources
